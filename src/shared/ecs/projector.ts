@@ -5,7 +5,7 @@
 
 import { COMPONENT_MASK, type Direction, type Entity } from './types.ts';
 import { type ServerEvent } from '../protocol/schema.ts';
-import { SPELLS } from '../domain/spells.ts';
+import { GLOBAL_SPELL_COOLDOWN_MS, SPELLS } from '../domain/spells.ts';
 import { RECIPES } from '../domain/recipes.ts';
 
 function addInventoryItem(ent: Entity, itemId: string, quantity: number) {
@@ -53,7 +53,7 @@ export function projectRemainingCooldown(lastCastTimestamp: number | undefined, 
  */
 export function canCastSpell(
   spellId: string,
-  spellbook: { lastCastTimestamps: Record<string, number>; activeCast: any },
+  spellbook: { lastCastTimestamps: Record<string, number>; lastGlobalCastTimestamp?: number; activeCast: any },
   mana: { current: number; max: number; regenRatePerSec: number; lastRegenTimestamp: number },
   now: number
 ): { canCast: boolean; reason?: string } {
@@ -62,6 +62,15 @@ export function canCastSpell(
 
   if (spellbook.activeCast) {
     return { canCast: false, reason: 'Already casting a spell' };
+  }
+
+  const remainingGlobalCd = projectRemainingCooldown(
+    spellbook.lastGlobalCastTimestamp,
+    GLOBAL_SPELL_COOLDOWN_MS,
+    now
+  );
+  if (remainingGlobalCd > 0) {
+    return { canCast: false, reason: `Global cooldown (${(remainingGlobalCd / 1000).toFixed(1)}s)` };
   }
 
   const remainingCd = projectRemainingCooldown(spellbook.lastCastTimestamps[spellId], def.cooldownMs, now);
@@ -130,6 +139,7 @@ export function projectState(
         // Set cooldown & active cast
         if (evt.spellId) {
           ent.spellbook.lastCastTimestamps[evt.spellId] = evt.startedAt || evt.timestamp;
+          ent.spellbook.lastGlobalCastTimestamp = evt.startedAt || evt.timestamp;
           if ((evt.durationMs || 0) > 0) {
             ent.spellbook.activeCast = {
               spellId: evt.spellId,
@@ -168,8 +178,57 @@ export function projectState(
         break;
       }
 
+      case 'entity_died': {
+        if (ent?.health) ent.health.current = 0;
+        if (ent?.position) {
+          ent.position.moving = false;
+          ent.position.targetX = ent.position.x;
+          ent.position.targetY = ent.position.y;
+        }
+        break;
+      }
+
+      case 'attack_started': {
+        if (ent?.combat) ent.combat.lastAttackTimestamp = evt.startedAt ?? evt.timestamp;
+        break;
+      }
+
+      case 'attack_hit': {
+        const target = evt.targetEntityId === undefined ? undefined : entities.get(evt.targetEntityId);
+        if (target?.health && evt.value !== undefined) {
+          target.health.current = Math.max(0, target.health.current - evt.value);
+        }
+        break;
+      }
+
+      case 'burning_applied': {
+        break;
+      }
+
+      case 'damage_tick': {
+        if (ent?.health && evt.value !== undefined && (evt.startedAt ?? evt.timestamp) <= now) {
+          ent.health.current = Math.max(0, ent.health.current - evt.value);
+        }
+        break;
+      }
+
+      case 'entity_respawned': {
+        if (ent?.health) {
+          ent.health.current = Math.min(ent.health.max, Math.max(1, evt.value ?? ent.health.max));
+        }
+        if (ent?.position && evt.targetX !== undefined && evt.targetY !== undefined) {
+          ent.position.x = evt.targetX;
+          ent.position.y = evt.targetY;
+          ent.position.targetX = evt.targetX;
+          ent.position.targetY = evt.targetY;
+          ent.position.moving = false;
+        }
+        break;
+      }
+
       case 'path_committed': {
         if (!ent || !ent.position) break;
+        if (ent.health && ent.health.current <= 0) break;
         // If player was casting a stationary spell or gathering, moving interrupts it
         if (ent.spellbook && ent.spellbook.activeCast) {
           const castDef = SPELLS[ent.spellbook.activeCast.spellId];

@@ -382,7 +382,15 @@ export class PredictionEngine {
 
     this.committedEvents.push(decodedEvent);
 
-    if (event.entityId === this.localPlayerId && this.pendingCommands.length > 0) {
+    const completesCommand = [
+      'spell_committed',
+      'path_committed',
+      'gather_committed',
+      'craft_committed',
+      'trade_committed',
+      'item_used',
+    ].includes(event.type);
+    if (completesCommand && event.entityId === this.localPlayerId && this.pendingCommands.length > 0) {
       const completedCommand = this.pendingCommands.shift();
       for (const [requestId, pendingCommand] of this.pendingRequestCommands) {
         if (pendingCommand === completedCommand) {
@@ -402,7 +410,13 @@ export class PredictionEngine {
     }
 
     if (event.type === 'path_committed' && entity?.position && event.targetX !== undefined && event.targetY !== undefined) {
-      if (event.entityId !== this.localPlayerId) {
+      if ((event.durationMs ?? 500) <= 50) {
+        entity.position.x = event.targetX;
+        entity.position.y = event.targetY;
+        entity.position.targetX = event.targetX;
+        entity.position.targetY = event.targetY;
+        entity.position.moving = false;
+      } else if (event.entityId !== this.localPlayerId) {
         // Remote entity: update target and let updateEntityMovement smoothly integrate
         if (event.startX !== undefined && event.startY !== undefined) {
           const drift = Math.hypot(entity.position.x - event.startX, entity.position.y - event.startY);
@@ -420,6 +434,21 @@ export class PredictionEngine {
         entity.position.targetY = event.targetY;
         entity.position.moving = true;
       }
+    } else if (event.type === 'entity_died' && entity?.position) {
+      entity.position.moving = false;
+      entity.position.targetX = entity.position.x;
+      entity.position.targetY = entity.position.y;
+    } else if (
+      event.type === 'entity_respawned' &&
+      entity?.position &&
+      event.targetX !== undefined &&
+      event.targetY !== undefined
+    ) {
+      entity.position.x = event.targetX;
+      entity.position.y = event.targetY;
+      entity.position.targetX = event.targetX;
+      entity.position.targetY = event.targetY;
+      entity.position.moving = false;
     } else if (event.type === 'gather_committed' && entity?.position && event.nodeId) {
       const node = this.server.mapData.resourceNodes.find((resource) => resource.id === event.nodeId);
       if (node) {
@@ -474,8 +503,16 @@ export class PredictionEngine {
     // The realm authority alone chooses NPC and peer-bot paths; every tab
     // applies those committed paths and advances the same actors locally.
     if (this.multiTab.isLeader) {
+      this.server.processCombat(now);
       for (const ent of this.localEntities.values()) {
-        if (!ent.position || ent.id === this.localPlayerId || ent.id === 10 || this.remoteTabEntityIds.has(ent.id)) continue;
+        if (
+          !ent.position ||
+          ent.id === this.localPlayerId ||
+          ent.combat?.isEnemy ||
+          ent.id === 10 ||
+          this.remoteTabEntityIds.has(ent.id) ||
+          (ent.health && ent.health.current <= 0)
+        ) continue;
 
         const lastWander = this.botWanderTimers.get(ent.id) || 0;
         if (now - lastWander > 3000 + (ent.id % 5) * 600 && !ent.position.moving) {
@@ -514,6 +551,14 @@ export class PredictionEngine {
 
     // 2. Smooth delta-time movement interpolation for ALL entities (zero teleportation)
     for (const ent of this.localEntities.values()) {
+      if (ent.health && ent.health.current <= 0) {
+        if (ent.position) {
+          ent.position.moving = false;
+          ent.position.targetX = ent.position.x;
+          ent.position.targetY = ent.position.y;
+        }
+        continue;
+      }
       updateEntityMovement(ent, dt);
       // Clean up completed gathering animations
       if (ent.activeGather && now >= ent.activeGather.startedAt + ent.activeGather.durationMs) {

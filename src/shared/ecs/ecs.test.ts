@@ -165,6 +165,262 @@ test('Pure Timestamp Projector: Spell casting validation rejects insufficient ma
   assert.equal(checkGood.canCast, true);
 });
 
+test('Pure Timestamp Projector: Global spell cooldown blocks every spell for 500ms', () => {
+  const spellbook = {
+    lastCastTimestamps: {},
+    lastGlobalCastTimestamp: 10000,
+    activeCast: null,
+  };
+  const mana = { current: 100, max: 100, regenRatePerSec: 0, lastRegenTimestamp: 10000 };
+
+  const duringCooldown = canCastSpell('frostnova', spellbook, mana, 10499);
+  assert.equal(duringCooldown.canCast, false);
+  assert.match(duringCooldown.reason || '', /global cooldown/i);
+
+  const afterCooldown = canCastSpell('frostnova', spellbook, mana, 10500);
+  assert.equal(afterCooldown.canCast, true);
+});
+
+test('Pure Timestamp Projector: Death and respawn events update health', () => {
+  const entity: Entity = {
+    id: 1,
+    mask: COMPONENT_MASK.HEALTH,
+    health: { current: 100, max: 100 },
+  };
+  const events = [
+    { eventId: 1, type: 'entity_died' as const, entityId: 1, timestamp: 1000 },
+    { eventId: 2, type: 'entity_respawned' as const, entityId: 1, value: 50, timestamp: 2000 },
+  ];
+
+  assert.equal(projectState([entity], events.slice(0, 1), 1500).entities.get(1)?.health?.current, 0);
+  assert.equal(projectState([entity], events, 2500).entities.get(1)?.health?.current, 50);
+});
+
+test('Pure Timestamp Projector: Dead entities stop and ignore later movement events', () => {
+  const entity: Entity = {
+    id: 1,
+    mask: COMPONENT_MASK.POSITION | COMPONENT_MASK.HEALTH,
+    position: {
+      x: 4,
+      y: 5,
+      targetX: 8,
+      targetY: 5,
+      speed: 4,
+      moving: true,
+      dir: 'right',
+    },
+    health: { current: 100, max: 100 },
+  };
+  const state = projectState([entity], [
+    { eventId: 1, type: 'entity_died', entityId: 1, timestamp: 1000 },
+    {
+      eventId: 2,
+      type: 'path_committed',
+      entityId: 1,
+      startX: 4,
+      startY: 5,
+      targetX: 8,
+      targetY: 5,
+      startedAt: 1100,
+      durationMs: 1000,
+      timestamp: 1100,
+    },
+  ], 1500).entities.get(1);
+
+  assert.equal(state?.health?.current, 0);
+  assert.equal(state?.position?.moving, false);
+  assert.equal(state?.position?.x, 4);
+});
+
+test('Server combat: Attack events precede spell casts and the global cooldown rejects rapid recasts', async () => {
+  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
+  const server = new StatelessServerEngine();
+  const result = server.processCommand({
+    type: 'cast_spell',
+    entityId: 1,
+    spellId: 'blink',
+    clientTimestamp: Date.now(),
+  });
+
+  assert.equal(result.success, true);
+  assert.deepEqual(server.eventStore.getAllEvents().map((event) => event.type), [
+    'attack_started',
+    'spell_committed',
+    'spell_resolved',
+    'path_committed',
+  ]);
+  const blocked = server.processCommand({
+    type: 'cast_spell',
+    entityId: 1,
+    spellId: 'frostnova',
+    clientTimestamp: Date.now(),
+  });
+  assert.equal(blocked.success, false);
+  assert.match(blocked.reason || '', /global cooldown/i);
+});
+
+test('Server combat: Lethal attacks emit death and health elixirs emit respawn events', async () => {
+  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
+  const server = new StatelessServerEngine();
+  const dummy = server.initialEntities.find((entity) => entity.id === 10);
+  assert.ok(dummy?.health);
+  dummy.health.current = 100;
+
+  server.applySpellImpact(1, 'meteor', 19, 10, Date.now());
+  assert.ok(server.eventStore.getAllEvents().some((event) => event.type === 'entity_died' && event.entityId === 10));
+
+  const player = server.initialEntities.find((entity) => entity.id === 1);
+  assert.ok(player?.health);
+  player.health.current = 0;
+  const used = server.processCommand({
+    type: 'use_item',
+    entityId: 1,
+    itemId: 'health_elixir',
+    clientTimestamp: Date.now(),
+  });
+  assert.equal(used.success, true);
+  assert.ok(server.eventStore.getAllEvents().some((event) => event.type === 'entity_respawned' && event.entityId === 1));
+});
+
+test('Server combat: Goblins auto-attack nearby players and dead enemies respawn at spawn', async () => {
+  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
+  const server = new StatelessServerEngine();
+  const player = server.initialEntities.find((entity) => entity.id === 1);
+  const goblin = server.initialEntities.find((entity) => entity.id === 11);
+  assert.ok(player?.position && player.health);
+  assert.ok(goblin?.position && goblin.health);
+
+  player.position.x = 23;
+  player.position.y = 8;
+  player.position.moving = false;
+  player.health.current = 12;
+  goblin.position.x = 23;
+  goblin.position.y = 9;
+  goblin.position.moving = false;
+
+  const now = Date.now();
+  server.processCombat(now);
+  assert.ok(server.eventStore.getAllEvents().some((event) =>
+    event.type === 'attack_started' && event.entityId === 11 && event.targetEntityId === 1
+  ));
+  server.processCombat(now + 650);
+  assert.ok(server.eventStore.getAllEvents().some((event) =>
+    event.type === 'attack_hit' && event.entityId === 11 && event.targetEntityId === 1
+  ));
+  assert.equal(server.getCurrentState(now + 650).entities.get(1)?.health?.current, 0);
+
+  server.eventStore.append({ type: 'entity_died', entityId: 11 });
+  server.processCombat(now + 5650);
+  const respawn = server.eventStore.getAllEvents().find((event) =>
+    event.type === 'entity_respawned' && event.entityId === 11
+  );
+  assert.equal(respawn?.targetX, 23);
+  assert.equal(respawn?.targetY, 8);
+  assert.equal(server.getCurrentState(now + 5650).entities.get(11)?.health?.current, 80);
+});
+
+test('Server combat: Players automatically attack nearby enemies', async () => {
+  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
+  const server = new StatelessServerEngine();
+  const player = server.initialEntities.find((entity) => entity.id === 1);
+  const dummy = server.initialEntities.find((entity) => entity.id === 10);
+  const goblin = server.initialEntities.find((entity) => entity.id === 11);
+  assert.ok(player?.position && dummy?.position && goblin?.position);
+
+  dummy.position.x = 16;
+  dummy.position.y = 12;
+  goblin.position.x = 24;
+  goblin.position.y = 8;
+
+  const now = Date.now();
+  server.processCombat(now);
+  assert.ok(server.eventStore.getAllEvents().some((event) =>
+    event.type === 'attack_started' && event.entityId === 1 && event.targetEntityId === 10
+  ));
+  server.processCombat(now + 650);
+  assert.ok(server.eventStore.getAllEvents().some((event) =>
+    event.type === 'attack_hit' && event.entityId === 1 && event.targetEntityId === 10
+  ));
+  assert.equal(server.getCurrentState(now + 650).entities.get(10)?.health?.current, 276);
+});
+
+test('Server combat: Completed cast-time spells resolve and deal damage', async () => {
+  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
+  const server = new StatelessServerEngine();
+  const result = server.processCommand({
+    type: 'cast_spell',
+    entityId: 1,
+    spellId: 'fireball',
+    targetX: 19,
+    targetY: 10,
+    clientTimestamp: Date.now(),
+  });
+  assert.equal(result.success, true);
+
+  const cast = server.eventStore.getAllEvents().find((event) => event.type === 'spell_committed');
+  assert.ok(cast?.startedAt);
+  server.processCombat(cast.startedAt + (cast.durationMs ?? 0));
+
+  assert.ok(server.eventStore.getAllEvents().some((event) => event.type === 'spell_resolved'));
+  assert.ok(server.eventStore.getAllEvents().some((event) => event.type === 'spell_impact' && event.entityId === 10));
+  assert.equal(server.getCurrentState(cast.startedAt + (cast.durationMs ?? 0)).entities.get(10)?.health?.current, 252);
+});
+
+test('Server combat: Fireball applies three delayed burning damage ticks', async () => {
+  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
+  const server = new StatelessServerEngine();
+  const result = server.processCommand({
+    type: 'cast_spell',
+    entityId: 1,
+    spellId: 'fireball',
+    targetX: 19,
+    targetY: 10,
+    clientTimestamp: Date.now(),
+  });
+  assert.equal(result.success, true);
+
+  const cast = server.eventStore.getAllEvents().find((event) => event.type === 'spell_committed');
+  assert.ok(cast?.startedAt);
+  const impactAt = cast.startedAt + (cast.durationMs ?? 0);
+  server.processCombat(impactAt);
+  assert.equal(server.getCurrentState(impactAt).entities.get(10)?.health?.current, 252);
+
+  server.processCombat(impactAt + 1000);
+  assert.equal(server.getCurrentState(impactAt + 1000).entities.get(10)?.health?.current, 240);
+  server.processCombat(impactAt + 2000);
+  server.processCombat(impactAt + 3000);
+  assert.equal(server.getCurrentState(impactAt + 3000).entities.get(10)?.health?.current, 216);
+  assert.equal(server.eventStore.getAllEvents().filter((event) => event.type === 'damage_tick').length, 3);
+});
+
+test('Server combat: Defeated players automatically respawn at their starting position', async () => {
+  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
+  const server = new StatelessServerEngine();
+  const player = server.initialEntities.find((entity) => entity.id === 1);
+  assert.ok(player?.position);
+  const now = Date.now();
+  server.eventStore.append({
+    type: 'entity_died',
+    entityId: 1,
+    targetX: 20,
+    targetY: 20,
+    timestamp: now,
+  });
+  server.processCombat(now + 4999);
+  assert.equal(server.getCurrentState(now + 4999).entities.get(1)?.health?.current, 0);
+
+  server.processCombat(now + 5000);
+  const state = server.getCurrentState(now + 5000).entities.get(1);
+  assert.equal(state?.health?.current, 100);
+  assert.equal(state?.position?.x, player.position.x);
+  assert.equal(state?.position?.y, player.position.y);
+
+  server.processCombat(now + 6000);
+  assert.equal(server.eventStore.getAllEvents().filter((event) =>
+    event.type === 'entity_respawned' && event.entityId === 1
+  ).length, 1);
+});
+
 test('Pure Timestamp Projector: Batch crafting 100x projection without server timers', () => {
   const job = {
     batchSize: 100,

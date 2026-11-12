@@ -49,6 +49,28 @@ export interface Particle {
   alpha: number;
 }
 
+interface ScheduledFeedback {
+  dueAt: number;
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  kind: 'gather' | 'craft';
+}
+
+interface ActiveCraftEffect {
+  x: number;
+  y: number;
+  endsAt: number;
+  nextSparkAt: number;
+}
+
+interface ActiveAttack {
+  startedAt: number;
+  durationMs: number;
+  angle: number;
+}
+
 const MAX_PARTICLES = 256;
 
 export class TileRenderer {
@@ -57,8 +79,15 @@ export class TileRenderer {
   private particles: Particle[];
   private floatingTexts: FloatingText[] = [];
   private activeSpellFx: SpellVisualEffect[] = [];
+  private readonly hitEffects = new Map<number, number>();
+  private readonly attackEffects = new Map<number, ActiveAttack>();
+  private readonly windupEffects = new Map<number, { startedAt: number; durationMs: number; color: string }>();
+  private readonly deathEffects = new Map<number, number>();
+  private readonly scheduledFeedback: ScheduledFeedback[] = [];
+  private readonly activeCraftEffects: ActiveCraftEffect[] = [];
   private nextTextId = 1;
   private nextFxId = 1;
+  public onCraftComplete?: (text: string) => void;
 
   public cameraX = 15 * TILE_SIZE;
   public cameraY = 12 * TILE_SIZE;
@@ -121,7 +150,7 @@ export class TileRenderer {
     this.shakeTrauma = Math.min(1.0, this.shakeTrauma + amount);
   }
 
-  public spawnFloatingText(x: number, y: number, text: string, color = '#ffffff') {
+  public spawnFloatingText(x: number, y: number, text: string, color = '#ffffff', lifespan = 2.4) {
     this.floatingTexts.push({
       id: this.nextTextId++,
       x: x * TILE_SIZE + 16,
@@ -129,9 +158,76 @@ export class TileRenderer {
       text,
       color,
       alpha: 1.0,
-      lifespan: 1.2,
+      lifespan,
       elapsed: 0,
-      scale: 1.0,
+      scale: text.startsWith('CRITICAL') ? 1.5 : 1.15,
+    });
+  }
+
+  public triggerWindup(entityId: number, color: string, durationMs: number) {
+    this.windupEffects.set(entityId, {
+      startedAt: Date.now(),
+      durationMs: Math.max(900, durationMs + 650),
+      color,
+    });
+  }
+
+  public triggerAttack(entityId: number, x: number, y: number, targetX: number, targetY: number, durationMs: number) {
+    this.attackEffects.set(entityId, {
+      startedAt: Date.now(),
+      durationMs: Math.max(350, durationMs),
+      angle: Math.atan2(targetY - y, targetX - x),
+    });
+  }
+
+  public triggerDeath(entityId: number, x: number, y: number) {
+    this.deathEffects.set(entityId, Date.now());
+    this.windupEffects.delete(entityId);
+    this.spawnParticleBurst(x * TILE_SIZE + 16, y * TILE_SIZE + 16, 22, '#b0bec5', 48, 3);
+    this.spawnFloatingText(x, y, 'DEFEATED', '#b0bec5', 2.8);
+  }
+
+  public triggerRespawn(entityId: number, x: number, y: number) {
+    this.deathEffects.delete(entityId);
+    this.windupEffects.delete(entityId);
+    this.spawnParticleBurst(x * TILE_SIZE + 16, y * TILE_SIZE + 16, 30, '#80deea', 90, 3);
+    this.spawnFloatingText(x, y, 'REBORN', '#80deea', 2.8);
+  }
+
+  public triggerHit(entityId: number, x: number, y: number, damage: number, isCritical: boolean, color: string) {
+    this.hitEffects.set(entityId, Date.now());
+    this.spawnParticleBurst(x * TILE_SIZE + 16, y * TILE_SIZE + 16, isCritical ? 20 : 12, color, isCritical ? 110 : 75, 3);
+    this.addCameraTrauma(isCritical ? 0.22 : 0.1);
+    this.spawnFloatingText(
+      x,
+      y,
+      isCritical ? `CRITICAL -${damage}` : `-${damage} DMG`,
+      isCritical ? '#ffeb3b' : '#ff8a80',
+      2.8
+    );
+  }
+
+  public scheduleGatherFeedback(x: number, y: number, itemText: string, quantity: number, durationMs: number) {
+    this.scheduledFeedback.push({
+      dueAt: Date.now() + durationMs,
+      x,
+      y,
+      text: `+${quantity} ${itemText}`,
+      color: '#b9f6ca',
+      kind: 'gather',
+    });
+  }
+
+  public startCraftEffect(x: number, y: number, durationMs: number, notification: string) {
+    const now = Date.now();
+    this.activeCraftEffects.push({ x, y, endsAt: now + durationMs, nextSparkAt: now });
+    this.scheduledFeedback.push({
+      dueAt: now + durationMs,
+      x,
+      y,
+      text: notification,
+      color: '#69f0ae',
+      kind: 'craft',
     });
   }
 
@@ -206,9 +302,36 @@ export class TileRenderer {
       ft.elapsed += simDt;
       ft.y -= simDt * 28;
       ft.alpha = Math.max(0, 1 - (ft.elapsed / ft.lifespan));
+      const popProgress = Math.min(1, ft.elapsed / 0.18);
+      ft.scale = (ft.text.startsWith('CRITICAL') ? 1.5 : 1.15) - popProgress * 0.15;
       if (ft.elapsed >= ft.lifespan) {
         this.floatingTexts.splice(i, 1);
       }
+    }
+
+    for (let i = this.activeCraftEffects.length - 1; i >= 0; i--) {
+      const effect = this.activeCraftEffects[i];
+      if (now >= effect.endsAt) {
+        this.activeCraftEffects.splice(i, 1);
+      } else if (now >= effect.nextSparkAt) {
+        this.spawnParticleBurst(effect.x * TILE_SIZE + 16, effect.y * TILE_SIZE + 8, 5, '#ffb300', 42, 3);
+        this.spawnParticleBurst(effect.x * TILE_SIZE + 16, effect.y * TILE_SIZE + 8, 3, '#fff59d', 30, 2);
+        effect.nextSparkAt = now + 110;
+      }
+    }
+
+    for (let i = this.scheduledFeedback.length - 1; i >= 0; i--) {
+      const feedback = this.scheduledFeedback[i];
+      if (now < feedback.dueAt) continue;
+      this.spawnFloatingText(feedback.x, feedback.y, feedback.text, feedback.color, 2.8);
+      if (feedback.kind === 'gather') {
+        this.spawnParticleBurst(feedback.x * TILE_SIZE + 16, feedback.y * TILE_SIZE + 8, 12, '#a5d6a7', 35, 3);
+      } else {
+        this.spawnParticleBurst(feedback.x * TILE_SIZE + 16, feedback.y * TILE_SIZE + 8, 28, '#69f0ae', 85, 4);
+        this.addCameraTrauma(0.12);
+        this.onCraftComplete?.(feedback.text);
+      }
+      this.scheduledFeedback.splice(i, 1);
     }
 
     // Update spell visual effects with time dilation
@@ -451,9 +574,11 @@ export class TileRenderer {
     // Render Resource Nodes
     for (const node of resourceNodes) {
       // Check if any entity is actively striking this node
+      let isNodeBeingGathered = false;
       let isNodeBeingStruck = false;
       for (const ent of entities) {
         if (ent.activeGather?.nodeId === node.id) {
+          isNodeBeingGathered = true;
           const prog = Math.min(1, Math.max(0, (now - ent.activeGather.startedAt) / ent.activeGather.durationMs));
           const cycle = (prog * 3) % 1.0;
           if (cycle >= 0.60 && cycle <= 0.82) {
@@ -463,10 +588,24 @@ export class TileRenderer {
         }
       }
 
-      const shakeOffset = isNodeBeingStruck ? Math.round((Math.random() * 2 - 1) * 2) : 0;
+      const shakeOffset = isNodeBeingGathered ? Math.round((Math.random() * 2 - 1) * (isNodeBeingStruck ? 3 : 1)) : 0;
       const px = node.x * TILE_SIZE + shakeOffset;
       const py = node.y * TILE_SIZE + shakeOffset;
       const isDepleted = now < (node.lastHarvestTimestamp + node.respawnTimeMs);
+
+      ctx.save();
+      const impactPulse = isNodeBeingGathered ? 1 + Math.sin(now / 42) * 0.11 : 1 + Math.sin(now / 230) * 0.015;
+      ctx.translate(px + 16, py + 16);
+      ctx.rotate(isNodeBeingGathered ? Math.sin(now / 32) * 0.045 : 0);
+      ctx.scale(impactPulse, 2 - impactPulse);
+      ctx.translate(-(px + 16), -(py + 16));
+
+      if (isNodeBeingStruck) {
+        ctx.fillStyle = 'rgba(255, 213, 79, 0.22)';
+        ctx.beginPath();
+        ctx.arc(px + 16, py + 16, 20, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       if (node.type === 'iron_ore') {
         // Rock crag
@@ -514,6 +653,7 @@ export class TileRenderer {
           ctx.fillRect(px + 14, py + 6, 4, 10);
         }
       }
+      ctx.restore();
 
       // Overhead Node Label / Status
       ctx.textAlign = 'center';
@@ -742,9 +882,27 @@ export class TileRenderer {
     const ctx = this.ctx;
     if (!ent.position) return;
 
-    const screenX = Math.round(ent.position.x * TILE_SIZE + 8);
-    const screenY = Math.round(ent.position.y * TILE_SIZE + 6);
+    let screenX = Math.round(ent.position.x * TILE_SIZE + 8);
+    let screenY = Math.round(ent.position.y * TILE_SIZE + 6);
     const isFocused = ent.id === focusedPlayerId;
+    const deathStartedAt = this.deathEffects.get(ent.id);
+    const isDead = !!ent.health && ent.health.current <= 0;
+    const deathProgress = deathStartedAt === undefined ? 0 : Math.min(1, (now - deathStartedAt) / 1800);
+    const hitStartedAt = this.hitEffects.get(ent.id);
+    const hitProgress = hitStartedAt === undefined ? 1 : Math.min(1, (now - hitStartedAt) / 360);
+    if (hitProgress >= 1) this.hitEffects.delete(ent.id);
+    if (!isDead && hitProgress < 1) {
+      screenX += Math.round(Math.sin(hitProgress * Math.PI * 8) * (1 - hitProgress) * 4);
+      screenY -= Math.round((1 - hitProgress) * 2);
+    }
+    const windup = this.windupEffects.get(ent.id);
+    const windupProgress = windup ? Math.min(1, (now - windup.startedAt) / windup.durationMs) : 1;
+    if (windupProgress >= 1) this.windupEffects.delete(ent.id);
+    const attack = this.attackEffects.get(ent.id);
+    const attackProgress = attack ? Math.min(1, (now - attack.startedAt) / attack.durationMs) : 1;
+    if (attackProgress >= 1) this.attackEffects.delete(ent.id);
+    const deathScale = isDead ? Math.max(0.14, 1 - deathProgress * 0.86) : 1;
+    const deathAlpha = isDead ? Math.max(0.22, 1 - deathProgress * 0.78) : 1;
 
     // Determine animation frame & stances
     const walkFrame = ent.position.moving ? Math.floor((now / 160) % 4) : 0;
@@ -761,6 +919,13 @@ export class TileRenderer {
     }
 
     // Sprite drawing
+    ctx.save();
+    ctx.globalAlpha = deathAlpha;
+    if (isDead) {
+      ctx.translate(screenX + 8, screenY + 16);
+      ctx.scale(1 + deathProgress * 0.2, deathScale);
+      ctx.translate(-(screenX + 8), -(screenY + 16));
+    }
     if (ent.combat?.isEnemy) {
       const enemySprite = getEnemySprite(ent.combat.enemyType || 'dummy', false);
       ctx.drawImage(enemySprite, screenX, screenY);
@@ -775,23 +940,120 @@ export class TileRenderer {
         dir: ent.position.dir,
         frame: walkFrame,
         isCasting,
-        isHit: false,
+        isHit: hitProgress < 1,
         isGathering,
         gatherTool,
         gatherStrikePhase,
       });
       ctx.drawImage(humanSprite, screenX, screenY);
     }
+    if (hitProgress < 1 && !isDead) {
+      ctx.globalAlpha = Math.max(0, 0.75 * (1 - hitProgress));
+      ctx.fillStyle = '#ff5252';
+      ctx.fillRect(screenX, screenY, 16, 24);
+    }
+    ctx.restore();
+
+    if (windup && windupProgress < 1) {
+      ctx.save();
+      const pulse = 0.5 + Math.sin(now / 70) * 0.5;
+      const centerX = screenX + 8;
+      const centerY = screenY + 13;
+      ctx.globalAlpha = (1 - windupProgress * 0.65) * 0.9;
+      ctx.strokeStyle = windup.color;
+      ctx.lineWidth = 1.5;
+      for (let ring = 0; ring < 3; ring++) {
+        const phase = (windupProgress + ring / 3) % 1;
+        ctx.globalAlpha = (1 - phase) * (0.45 + pulse * 0.4);
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, 8 + phase * 25, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = (1 - windupProgress * 0.5) * (0.4 + pulse * 0.5);
+      ctx.fillStyle = windup.color;
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, 3 + pulse * 3, 0, Math.PI * 2);
+      ctx.fill();
+      for (let ray = 0; ray < 8; ray++) {
+        const angle = (Math.PI * 2 * ray) / 8 + now / 450;
+        const inner = 11 + pulse * 3;
+        const outer = 16 + windupProgress * 16;
+        ctx.beginPath();
+        ctx.moveTo(centerX + Math.cos(angle) * inner, centerY + Math.sin(angle) * inner);
+        ctx.lineTo(centerX + Math.cos(angle) * outer, centerY + Math.sin(angle) * outer);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (attack && attackProgress < 1 && !isDead) {
+      const progress = attackProgress;
+      const swing = progress < 0.28
+        ? -0.85 + (progress / 0.28) * 0.18
+        : progress < 0.68
+          ? -0.67 + ((progress - 0.28) / 0.4) * 1.75
+          : 1.08 - ((progress - 0.68) / 0.32) * 0.5;
+      const angle = attack.angle + swing;
+      const centerX = screenX + 8;
+      const centerY = screenY + 13;
+      const classType = ent.appearance?.classType ?? 'knight';
+      const weaponColor = classType === 'mage' ? '#80deea' : classType === 'artisan' ? '#ffca28' : '#eceff1';
+
+      ctx.save();
+      ctx.globalAlpha = progress < 0.68 ? 0.95 : Math.max(0, 0.95 * (1 - (progress - 0.68) / 0.32));
+      ctx.strokeStyle = progress >= 0.28 && progress < 0.72 ? 'rgba(255, 255, 255, 0.8)' : weaponColor;
+      ctx.lineWidth = progress >= 0.28 && progress < 0.72 ? 3 : 1.5;
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, 20, angle - 0.8, angle + 0.8);
+      ctx.stroke();
+
+      ctx.translate(centerX, centerY);
+      ctx.rotate(angle);
+      ctx.fillStyle = '#795548';
+      ctx.fillRect(2, -1, 8, 3);
+      if (classType === 'mage') {
+        ctx.fillStyle = '#4a148c';
+        ctx.fillRect(7, -2, 15, 4);
+        ctx.fillStyle = '#00e5ff';
+        ctx.beginPath();
+        ctx.arc(23, 0, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(22, -1, 2, 2);
+      } else if (classType === 'artisan') {
+        ctx.fillStyle = '#90a4ae';
+        ctx.fillRect(8, -2, 9, 4);
+        ctx.fillRect(14, -5, 6, 10);
+        ctx.fillStyle = '#cfd8dc';
+        ctx.fillRect(15, -4, 4, 8);
+      } else {
+        ctx.fillStyle = '#cfd8dc';
+        ctx.fillRect(8, -1.5, 17, 3);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(18, -1, 8, 1);
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillRect(7, -4, 2, 8);
+      }
+
+      if (progress >= 0.35 && progress <= 0.62) {
+        ctx.globalAlpha = 1 - Math.abs(progress - 0.485) / 0.135;
+        ctx.fillStyle = '#fff59d';
+        ctx.beginPath();
+        ctx.arc(24, 0, 4 + Math.sin(now / 20) * 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
 
     // Name and Title Tag
-    const name = ent.appearance?.name || (ent.combat?.enemyType ? ent.combat.enemyType.toUpperCase() : `Entity #${ent.id}`);
+    const name = isDead ? 'CORPSE' : ent.appearance?.name || (ent.combat?.enemyType ? ent.combat.enemyType.toUpperCase() : `Entity #${ent.id}`);
     ctx.font = isFocused ? '6px "Press Start 2P"' : '5px "Press Start 2P"';
     ctx.textAlign = 'center';
     ctx.fillStyle = isFocused ? '#ffeb3b' : ent.combat?.isEnemy ? '#ff5252' : '#e0e0e0';
     ctx.fillText(name, screenX + 8, screenY - 6);
 
     // Health Bar
-    if (ent.health) {
+    if (ent.health && !isDead) {
       const barW = 20;
       const barH = 3;
       const barX = screenX + 8 - barW / 2;
@@ -806,7 +1068,7 @@ export class TileRenderer {
     }
 
     // Mana Bar (for player)
-    if (isFocused && ent.mana) {
+    if (isFocused && ent.mana && !isDead) {
       const barW = 20;
       const barH = 2;
       const barX = screenX + 8 - barW / 2;
@@ -1007,6 +1269,34 @@ export class TileRenderer {
   private renderSpellProjectiles(now: number) {
     const ctx = this.ctx;
     for (const fx of this.activeSpellFx) {
+      if (fx.spellId === 'blink') {
+        const progress = Math.min(1, fx.elapsedMs / fx.durationMs);
+        const px = fx.targetX * TILE_SIZE + 16;
+        const py = fx.targetY * TILE_SIZE + 16;
+        const pulse = 0.5 + Math.sin(now / 45) * 0.5;
+        ctx.save();
+        ctx.globalAlpha = 1 - progress * 0.55;
+        ctx.fillStyle = 'rgba(179, 136, 255, 0.24)';
+        ctx.beginPath();
+        ctx.arc(px, py, 7 + pulse * 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = fx.color;
+        ctx.lineWidth = 2;
+        for (let ring = 0; ring < 3; ring++) {
+          ctx.globalAlpha = (1 - progress) * (1 - ring * 0.2);
+          ctx.beginPath();
+          ctx.arc(px, py, 8 + ((progress * 24 + ring * 10) % 28), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1 - progress * 0.55;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(px, py, 2 + pulse * 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        continue;
+      }
+
       const px = fx.currentX * TILE_SIZE + 16;
       const py = fx.currentY * TILE_SIZE + 16;
 
@@ -1041,11 +1331,15 @@ export class TileRenderer {
     ctx.textAlign = 'center';
 
     for (const ft of this.floatingTexts) {
+      ctx.save();
+      ctx.translate(ft.x, ft.y);
+      ctx.scale(ft.scale, ft.scale);
       ctx.globalAlpha = ft.alpha;
       ctx.fillStyle = '#000000';
-      ctx.fillText(ft.text, ft.x + 1, ft.y + 1); // Drop shadow
+      ctx.fillText(ft.text, 1, 1); // Drop shadow
       ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, ft.x, ft.y);
+      ctx.fillText(ft.text, 0, 0);
+      ctx.restore();
     }
     ctx.globalAlpha = 1.0;
   }

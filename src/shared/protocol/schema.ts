@@ -46,7 +46,8 @@ export const EventMessage = new protobuf.Type('EventMessage')
   .add(new protobuf.Field('timestamp', 18, 'uint64'))
   .add(new protobuf.Field('reason', 19, 'string'))
   .add(new protobuf.Field('value', 20, 'int32'))
-  .add(new protobuf.Field('recipeId', 21, 'string'));
+  .add(new protobuf.Field('recipeId', 21, 'string'))
+  .add(new protobuf.Field('targetEntityId', 22, 'uint32'));
 
 root.add(CommandMessage);
 root.add(EventMessage);
@@ -72,7 +73,14 @@ export interface ClientCommand {
 export interface ServerEvent {
   eventId: number;
   type:
+    | 'attack_started'
+    | 'attack_hit'
+    | 'entity_died'
+    | 'entity_respawned'
     | 'spell_committed'
+    | 'spell_resolved'
+    | 'burning_applied'
+    | 'damage_tick'
     | 'spell_interrupted'
     | 'spell_impact'
     | 'path_committed'
@@ -99,4 +107,5 @@ export interface ServerEvent {
   reason?: string;
   value?: number;
   recipeId?: string;
+  targetEntityId?: number;
 }

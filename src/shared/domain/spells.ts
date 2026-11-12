@@ -21,6 +21,8 @@ export interface SpellDefinition {
   runeSymbol: string;
 }
 
+export const GLOBAL_SPELL_COOLDOWN_MS = 500;
+
 export const SPELLS: Record<string, SpellDefinition> = {
   fireball: {
     id: 'fireball',

@@ -51,6 +51,7 @@ export interface ActiveCast {
 export interface SpellbookComponent {
   knownSpells: string[];
   lastCastTimestamps: Record<string, number>;
+  lastGlobalCastTimestamp?: number;
   activeCast: ActiveCast | null;
 }
 
@@ -90,6 +91,8 @@ export interface CombatComponent {
   enemyType?: 'goblin' | 'dummy' | 'golem';
   aggroTargetId?: number | null;
   lastAttackTimestamp: number;
+  spawnX?: number;
+  spawnY?: number;
 }
 
 export interface ActiveGather {

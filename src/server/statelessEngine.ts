@@ -200,6 +200,8 @@ export class StatelessServerEngine {
         isEnemy: true,
         enemyType: 'dummy',
         lastAttackTimestamp: 0,
+        spawnX: 19,
+        spawnY: 10,
       },
     };
 
@@ -227,6 +229,8 @@ export class StatelessServerEngine {
         isEnemy: true,
         enemyType: 'goblin',
         lastAttackTimestamp: 0,
+        spawnX: 23,
+        spawnY: 8,
       },
     };
 
@@ -261,6 +265,9 @@ export class StatelessServerEngine {
         if (!entity.spellbook || !entity.mana) {
           return { success: false, reason: 'Entity lacks spellbook or mana' };
         }
+        if (entity.health && entity.health.current <= 0) {
+          return { success: false, reason: 'Cannot cast while defeated' };
+        }
 
         const check = canCastSpell(spellId, entity.spellbook, entity.mana, now);
         if (!check.canCast) {
@@ -269,6 +276,16 @@ export class StatelessServerEngine {
 
         const targetX = cmd.targetX ?? entity.position?.x ?? 0;
         const targetY = cmd.targetY ?? entity.position?.y ?? 0;
+
+        this.eventStore.append({
+          type: 'attack_started',
+          entityId: cmd.entityId,
+          spellId: def.id,
+          targetX,
+          targetY,
+          startedAt: now,
+          durationMs: def.castDurationMs,
+        });
 
         // Instant or cast time
         const event = this.eventStore.append({
@@ -293,6 +310,9 @@ export class StatelessServerEngine {
 
       case 'move': {
         if (!entity.position) return { success: false, reason: 'Entity cannot move' };
+        if (entity.health && entity.health.current <= 0) {
+          return { success: false, reason: 'Cannot move while defeated' };
+        }
         const targetX = cmd.targetX ?? entity.position.x;
         const targetY = cmd.targetY ?? entity.position.y;
 
@@ -313,6 +333,7 @@ export class StatelessServerEngine {
               type: 'spell_interrupted',
               entityId: cmd.entityId,
               spellId: activeDef.id,
+              startedAt: entity.spellbook.activeCast.startedAt,
               reason: 'Caster moved during spell incantation',
             });
           }
@@ -333,6 +354,9 @@ export class StatelessServerEngine {
       }
 
       case 'gather': {
+        if (entity.health && entity.health.current <= 0) {
+          return { success: false, reason: 'Cannot gather while defeated' };
+        }
         const nodeId = cmd.nodeId || '';
         const node = this.mapData.resourceNodes.find((n) => n.id === nodeId);
         if (!node) return { success: false, reason: 'Resource node does not exist' };
@@ -378,6 +402,9 @@ export class StatelessServerEngine {
       }
 
       case 'craft': {
+        if (entity.health && entity.health.current <= 0) {
+          return { success: false, reason: 'Cannot craft while defeated' };
+        }
         const recipeId = cmd.recipeId || '';
         const recipe = RECIPES[recipeId];
         if (!recipe) return { success: false, reason: 'Unknown crafting recipe' };
@@ -422,6 +449,9 @@ export class StatelessServerEngine {
       }
 
       case 'trade': {
+        if (entity.health && entity.health.current <= 0) {
+          return { success: false, reason: 'Cannot trade while defeated' };
+        }
         const targetId = cmd.tradeTargetId;
         const targetEnt = targetId === undefined ? undefined : currentState.entities.get(targetId);
         if (
@@ -475,6 +505,13 @@ export class StatelessServerEngine {
           itemId,
           quantity: 1,
         });
+        if (itemId === 'health_elixir' && entity.health?.current === 0 && entity.health.max > 0) {
+          this.eventStore.append({
+            type: 'entity_respawned',
+            entityId: cmd.entityId,
+            value: Math.min(50, entity.health.max),
+          });
+        }
         return { success: true, event };
       }
 
@@ -489,6 +526,25 @@ export class StatelessServerEngine {
   public applySpellImpact(casterId: number, spellId: string, targetX: number, targetY: number, now: number) {
     const def = SPELLS[spellId];
     if (!def) return;
+    const events = this.eventStore.getAllEvents();
+    const cast = [...events].reverse().find(
+      (event) => event.type === 'spell_committed' && event.entityId === casterId && event.spellId === spellId
+    );
+    const castStartedAt = cast?.startedAt ?? now;
+    if (events.some((event) =>
+      event.type === 'spell_resolved' &&
+      event.entityId === casterId &&
+      event.spellId === spellId &&
+      event.startedAt === castStartedAt
+    )) return;
+    this.eventStore.append({
+      type: 'spell_resolved',
+      entityId: casterId,
+      spellId,
+      startedAt: castStartedAt,
+      targetX,
+      targetY,
+    });
     const currentState = this.getCurrentState(now);
     const caster = currentState.entities.get(casterId);
 
@@ -522,7 +578,7 @@ export class StatelessServerEngine {
 
     // Damage area spells (Fireball, Frost Nova, Meteor)
     for (const ent of currentState.entities.values()) {
-      if (ent.id === casterId || !ent.health || !ent.position) continue;
+      if (ent.id === casterId || !ent.health || ent.health.current <= 0 || !ent.position) continue;
       const dist = Math.hypot(ent.position.x - targetX, ent.position.y - targetY);
       if (dist <= def.radius) {
         this.eventStore.append({
@@ -532,6 +588,267 @@ export class StatelessServerEngine {
           targetX: ent.position.x,
           targetY: ent.position.y,
           value: -def.damage, // negative = damage
+        });
+        if (ent.health.current <= def.damage) {
+          this.eventStore.append({
+            type: 'entity_died',
+            entityId: ent.id,
+            spellId,
+            targetX: ent.position.x,
+            targetY: ent.position.y,
+          });
+        }
+        if (spellId === 'fireball') {
+          this.eventStore.append({
+            type: 'burning_applied',
+            entityId: ent.id,
+            spellId,
+            startedAt: now,
+            durationMs: 3000,
+            value: 12,
+            targetX: ent.position.x,
+            targetY: ent.position.y,
+          });
+        }
+      }
+    }
+  }
+
+  public processCombat(now: number): void {
+    let events = this.eventStore.getAllEvents();
+    for (const cast of events) {
+      if (
+        cast.type !== 'spell_committed' ||
+        !cast.spellId ||
+        cast.startedAt === undefined ||
+        (cast.durationMs ?? 0) <= 0 ||
+        now < cast.startedAt + (cast.durationMs ?? 0)
+      ) continue;
+      const alreadyResolved = events.some((event) =>
+        event.type === 'spell_resolved' &&
+        event.entityId === cast.entityId &&
+        event.spellId === cast.spellId &&
+        event.startedAt === cast.startedAt
+      );
+      const wasInterrupted = events.some((event) =>
+        event.type === 'spell_interrupted' &&
+        event.entityId === cast.entityId &&
+        event.spellId === cast.spellId &&
+        event.startedAt === cast.startedAt
+      );
+      if (!alreadyResolved && !wasInterrupted) {
+        this.applySpellImpact(cast.entityId, cast.spellId, cast.targetX ?? 0, cast.targetY ?? 0, now);
+      }
+    }
+
+    events = this.eventStore.getAllEvents();
+    for (const burn of events) {
+      if (burn.type !== 'burning_applied' || burn.startedAt === undefined) continue;
+      for (let tick = 1; tick <= 3; tick++) {
+        const tickAt = burn.startedAt + tick * 1000;
+        if (now < tickAt || events.some((event) =>
+          event.type === 'damage_tick' &&
+          event.entityId === burn.entityId &&
+          event.spellId === burn.spellId &&
+          event.startedAt === tickAt
+        )) continue;
+
+        const target = this.getCurrentState(now).entities.get(burn.entityId);
+        if (!target?.health || target.health.current <= 0) continue;
+        this.eventStore.append({
+          type: 'damage_tick',
+          entityId: burn.entityId,
+          spellId: burn.spellId,
+          startedAt: tickAt,
+          value: burn.value ?? 12,
+          targetX: target.position?.x,
+          targetY: target.position?.y,
+        });
+        if (target.health.current <= (burn.value ?? 12)) {
+          this.eventStore.append({
+            type: 'entity_died',
+            entityId: burn.entityId,
+            spellId: burn.spellId,
+            targetX: target.position?.x,
+            targetY: target.position?.y,
+          });
+        }
+      }
+    }
+
+    events = this.eventStore.getAllEvents();
+    const state = this.getCurrentState(now);
+    const playerEntities = Array.from(state.entities.values()).filter(
+      (entity) => entity.appearance && !entity.combat?.isEnemy && (entity.health?.current ?? 0) > 0 && entity.position
+    );
+
+    for (const player of state.entities.values()) {
+      if (!player.appearance || player.combat?.isEnemy || !player.health || player.health.current > 0) continue;
+
+      let death: ServerEvent | undefined;
+      let respawn: ServerEvent | undefined;
+      for (let i = events.length - 1; i >= 0; i--) {
+        const event = events[i];
+        if (event.entityId !== player.id) continue;
+        if (!death && event.type === 'entity_died') death = event;
+        if (!respawn && event.type === 'entity_respawned') respawn = event;
+        if (death && respawn) break;
+      }
+      if (!death || (respawn && respawn.timestamp >= death.timestamp) || now < death.timestamp + 5000) continue;
+
+      const spawn = this.initialEntities.find((entity) => entity.id === player.id)?.position;
+      const spawnX = spawn?.x ?? death.targetX ?? player.position?.x ?? 0;
+      const spawnY = spawn?.y ?? death.targetY ?? player.position?.y ?? 0;
+      this.eventStore.append({
+        type: 'entity_respawned',
+        entityId: player.id,
+        targetX: spawnX,
+        targetY: spawnY,
+        value: player.health.max,
+      });
+    }
+
+    for (const enemy of state.entities.values()) {
+      if (!enemy.combat?.isEnemy || !enemy.position || !enemy.health) continue;
+
+      if (enemy.health.current <= 0) {
+        let death: ServerEvent | undefined;
+        for (let i = events.length - 1; i >= 0; i--) {
+          if (events[i].type === 'entity_died' && events[i].entityId === enemy.id) {
+            death = events[i];
+            break;
+          }
+        }
+        const deadSince = death?.timestamp ?? now;
+        const respawnDelayMs = 5000;
+        if (now >= deadSince + respawnDelayMs) {
+          const spawnX = enemy.combat.spawnX ?? enemy.position.x;
+          const spawnY = enemy.combat.spawnY ?? enemy.position.y;
+          this.eventStore.append({
+            type: 'entity_respawned',
+            entityId: enemy.id,
+            targetX: spawnX,
+            targetY: spawnY,
+            value: enemy.health.max,
+          });
+        }
+        continue;
+      }
+
+      if (enemy.combat.enemyType !== 'goblin' || playerEntities.length === 0) continue;
+      const target = playerEntities.reduce((nearest, candidate) => {
+        const candidateDistance = Math.hypot(candidate.position!.x - enemy.position!.x, candidate.position!.y - enemy.position!.y);
+        const nearestDistance = Math.hypot(nearest.position!.x - enemy.position!.x, nearest.position!.y - enemy.position!.y);
+        return candidateDistance < nearestDistance ? candidate : nearest;
+      });
+      const dx = target.position!.x - enemy.position.x;
+      const dy = target.position!.y - enemy.position.y;
+      const distance = Math.hypot(dx, dy);
+
+      if (distance > 1.25) {
+        if (distance <= 8 && !enemy.position.moving) {
+          const moveX = Math.abs(dx) >= Math.abs(dy) ? Math.sign(dx) : 0;
+          const moveY = moveX === 0 ? Math.sign(dy) : 0;
+          const nextX = Math.round(enemy.position.x) + moveX;
+          const nextY = Math.round(enemy.position.y) + moveY;
+          if (isTileWalkable(nextX, nextY, this.mapData.tiles)) {
+            const durationMs = Math.round(
+              (Math.hypot(nextX - enemy.position.x, nextY - enemy.position.y) / (enemy.position.speed || 3.5)) * 1000
+            );
+            this.eventStore.append({
+              type: 'path_committed',
+              entityId: enemy.id,
+              startX: enemy.position.x,
+              startY: enemy.position.y,
+              targetX: nextX,
+              targetY: nextY,
+              startedAt: now,
+              durationMs,
+            });
+          }
+        }
+        continue;
+      }
+
+      const attackCooldownMs = 1800;
+      if (now - enemy.combat.lastAttackTimestamp < attackCooldownMs || enemy.position.moving) continue;
+
+      this.eventStore.append({
+        type: 'attack_started',
+        entityId: enemy.id,
+        targetEntityId: target.id,
+        targetX: target.position!.x,
+        targetY: target.position!.y,
+        startedAt: now,
+        durationMs: 650,
+      });
+    }
+
+    for (const player of playerEntities) {
+      if (!player.position) continue;
+      const target = Array.from(state.entities.values())
+        .filter((entity) => entity.combat?.isEnemy && entity.position && (entity.health?.current ?? 0) > 0)
+        .map((entity) => ({
+          entity,
+          distance: Math.hypot(entity.position!.x - player.position!.x, entity.position!.y - player.position!.y),
+        }))
+        .filter(({ distance }) => distance <= 1.25)
+        .sort((a, b) => a.distance - b.distance)[0]?.entity;
+      if (!target) continue;
+
+      let lastAttackTimestamp = 0;
+      for (let i = events.length - 1; i >= 0; i--) {
+        if (events[i].type === 'attack_started' && events[i].entityId === player.id) {
+          lastAttackTimestamp = events[i].startedAt ?? events[i].timestamp;
+          break;
+        }
+      }
+      if (now - lastAttackTimestamp < 1800) continue;
+
+      this.eventStore.append({
+        type: 'attack_started',
+        entityId: player.id,
+        targetEntityId: target.id,
+        targetX: target.position!.x,
+        targetY: target.position!.y,
+        startedAt: now,
+        durationMs: 650,
+      });
+    }
+
+    for (const attack of events) {
+      if (
+        attack.type !== 'attack_started' ||
+        !attack.targetEntityId ||
+        attack.durationMs === undefined ||
+        attack.startedAt === undefined ||
+        now < attack.startedAt + attack.durationMs ||
+        events.some((event) =>
+          event.type === 'attack_hit' &&
+          event.entityId === attack.entityId &&
+          event.targetEntityId === attack.targetEntityId &&
+          event.startedAt === attack.startedAt
+        )
+      ) continue;
+
+      const attacker = state.entities.get(attack.entityId);
+      const target = state.entities.get(attack.targetEntityId);
+      if (!attacker?.position || !target?.position || (attacker.health?.current ?? 0) <= 0 || (target.health?.current ?? 0) <= 0) continue;
+      if (Math.hypot(attacker.position.x - target.position.x, attacker.position.y - target.position.y) > 1.75) continue;
+
+      this.eventStore.append({
+        type: 'attack_hit',
+        entityId: attack.entityId,
+        targetEntityId: attack.targetEntityId,
+        startedAt: attack.startedAt,
+        value: 12,
+      });
+      if ((target.health?.current ?? 0) <= 12) {
+        this.eventStore.append({
+          type: 'entity_died',
+          entityId: target.id,
+          targetX: target.position.x,
+          targetY: target.position.y,
         });
       }
     }

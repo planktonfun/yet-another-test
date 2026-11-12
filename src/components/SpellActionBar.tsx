@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { SPELL_LIST, SPELLS } from '../shared/domain/spells.ts';
+import { GLOBAL_SPELL_COOLDOWN_MS, SPELL_LIST, SPELLS } from '../shared/domain/spells.ts';
 import { projectRemainingCooldown } from '../shared/ecs/projector.ts';
 import { type ActiveCast } from '../shared/ecs/types.ts';
 
@@ -14,6 +14,7 @@ interface SpellActionBarProps {
   currentMp: number;
   maxMp: number;
   lastCastTimestamps: Record<string, number>;
+  lastGlobalCastTimestamp: number;
   activeCast: ActiveCast | null;
   now: number;
   onCastSpell: (spellId: string) => void;
@@ -25,6 +26,7 @@ export const SpellActionBar: React.FC<SpellActionBarProps> = ({
   currentMp,
   maxMp,
   lastCastTimestamps,
+  lastGlobalCastTimestamp,
   activeCast,
   now,
   onCastSpell,
@@ -76,9 +78,12 @@ export const SpellActionBar: React.FC<SpellActionBarProps> = ({
         {/* 5 Spells Action Slots */}
         <div className="flex items-center gap-1.5">
           {SPELL_LIST.map((spell) => {
-            const remainingCd = projectRemainingCooldown(lastCastTimestamps[spell.id], spell.cooldownMs, now);
+            const spellRemainingCd = projectRemainingCooldown(lastCastTimestamps[spell.id], spell.cooldownMs, now);
+            const globalRemainingCd = projectRemainingCooldown(lastGlobalCastTimestamp, GLOBAL_SPELL_COOLDOWN_MS, now);
+            const remainingCd = Math.max(spellRemainingCd, globalRemainingCd);
             const isOnCooldown = remainingCd > 0;
-            const cdRatio = isOnCooldown ? remainingCd / spell.cooldownMs : 0;
+            const cooldownDuration = globalRemainingCd > spellRemainingCd ? GLOBAL_SPELL_COOLDOWN_MS : spell.cooldownMs;
+            const cdRatio = isOnCooldown ? remainingCd / cooldownDuration : 0;
             const hasEnoughMana = currentMp >= spell.manaCost;
 
             return (
@@ -86,7 +91,7 @@ export const SpellActionBar: React.FC<SpellActionBarProps> = ({
                 key={spell.id}
                 onClick={() => onCastSpell(spell.id)}
                 disabled={isOnCooldown || !hasEnoughMana}
-                title={`${spell.name} (${spell.hotkey}): ${spell.description} [${spell.manaCost} Mana]`}
+                title={`${spell.name} (${spell.hotkey}): ${spell.description} [${spell.manaCost} Mana, 0.5s global cooldown]`}
                 className={`relative w-12 h-14 rounded-lg flex flex-col items-center justify-between p-1 border transition-all cursor-pointer group ${
                   isOnCooldown
                     ? 'bg-slate-900/80 border-slate-700 opacity-75'

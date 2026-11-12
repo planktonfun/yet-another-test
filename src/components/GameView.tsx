@@ -16,6 +16,7 @@ import { InventoryModal } from './InventoryModal.tsx';
 import { TradeModal } from './TradeModal.tsx';
 import { StatusModal } from './StatusModal.tsx';
 import { SPELLS } from '../shared/domain/spells.ts';
+import { ITEMS } from '../shared/domain/items.ts';
 import { findResourceApproachPosition, RESOURCE_GATHER_RANGE } from '../shared/domain/map.ts';
 import { type Entity, type ActiveCast, type InventorySlot, type CraftJob } from '../shared/ecs/types.ts';
 import { type ServerEvent } from '../shared/protocol/schema.ts';
@@ -46,9 +47,11 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
   const [playerMp, setPlayerMp] = useState<number>(100);
   const [playerMaxMp, setPlayerMaxMp] = useState<number>(100);
   const [lastCastTimestamps, setLastCastTimestamps] = useState<Record<string, number>>({});
+  const [lastGlobalCastTimestamp, setLastGlobalCastTimestamp] = useState<number>(0);
   const [activeCast, setActiveCast] = useState<ActiveCast | null>(null);
   const [inventorySlots, setInventorySlots] = useState<InventorySlot[]>([]);
   const [activeCraftJob, setActiveCraftJob] = useState<CraftJob | null>(null);
+  const [craftNotification, setCraftNotification] = useState<string | null>(null);
 
   // Modals & Panels
   const [isInspectorOpen, setIsInspectorOpen] = useState<boolean>(false);
@@ -75,6 +78,7 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
   const [selectedTradeTargetId, setSelectedTradeTargetId] = useState<number | null>(null);
   const [commandError, setCommandError] = useState<string | null>(null);
   const commandErrorTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const craftNotificationTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onlinePeersRef = useRef(onlinePeers);
   onlinePeersRef.current = onlinePeers;
 
@@ -90,6 +94,10 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
       if (commandErrorTimeout.current) clearTimeout(commandErrorTimeout.current);
     };
   }, [prediction]);
+
+  useEffect(() => () => {
+    if (craftNotificationTimeout.current) clearTimeout(craftNotificationTimeout.current);
+  }, []);
 
   useEffect(() => {
     prediction.multiTab.onInternetStatusChange = setInternetStatus;
@@ -128,6 +136,7 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
     }
     if (player.spellbook) {
       setLastCastTimestamps({ ...player.spellbook.lastCastTimestamps });
+      setLastGlobalCastTimestamp(player.spellbook.lastGlobalCastTimestamp ?? 0);
       setActiveCast(player.spellbook.activeCast);
     }
     if (player.inventory) {
@@ -153,6 +162,12 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
 
     const renderer = new TileRenderer(canvas);
     rendererRef.current = renderer;
+    renderer.onCraftComplete = (text) => {
+      retroSound.playCraftSuccess();
+      setCraftNotification(text);
+      if (craftNotificationTimeout.current) clearTimeout(craftNotificationTimeout.current);
+      craftNotificationTimeout.current = setTimeout(() => setCraftNotification(null), 3200);
+    };
 
     const handleResize = () => {
       if (!canvas.parentElement) return;
@@ -165,13 +180,56 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
 
     // Subscribe to server events for audio & visual FX
     predictionRef.current.onEventReceived = (evt) => {
-      const currentTime = Date.now();
-      if (evt.type === 'spell_committed' && evt.spellId) {
+      if (evt.type === 'attack_started') {
+        const attacker = predictionRef.current.localEntities.get(evt.entityId);
+        if (evt.spellId) {
+          rendererRef.current?.triggerWindup(
+            evt.entityId,
+            SPELLS[evt.spellId]?.glowColor ?? '#b388ff',
+            evt.durationMs ?? 0
+          );
+        } else if (attacker?.position && evt.targetX !== undefined && evt.targetY !== undefined) {
+          const dx = evt.targetX - attacker.position.x;
+          const dy = evt.targetY - attacker.position.y;
+          if (Math.abs(dx) > Math.abs(dy)) attacker.position.dir = dx > 0 ? 'right' : 'left';
+          else if (Math.abs(dy) > 0.01) attacker.position.dir = dy > 0 ? 'down' : 'up';
+          rendererRef.current?.triggerAttack(
+            evt.entityId,
+            attacker.position.x,
+            attacker.position.y,
+            evt.targetX,
+            evt.targetY,
+            evt.durationMs ?? 650
+          );
+        }
+      } else if (evt.type === 'entity_died') {
+        const entity = predictionRef.current.localEntities.get(evt.entityId);
+        const x = entity?.position?.x ?? evt.targetX ?? 0;
+        const y = entity?.position?.y ?? evt.targetY ?? 0;
+        rendererRef.current?.triggerDeath(evt.entityId, x, y);
+      } else if (evt.type === 'entity_respawned') {
+        const entity = predictionRef.current.localEntities.get(evt.entityId);
+        if (entity?.position) rendererRef.current?.triggerRespawn(evt.entityId, entity.position.x, entity.position.y);
+      } else if (evt.type === 'attack_hit') {
+        const target = evt.targetEntityId === undefined
+          ? undefined
+          : predictionRef.current.localEntities.get(evt.targetEntityId);
+        const tx = target?.position?.x ?? evt.targetX ?? 0;
+        const ty = target?.position?.y ?? evt.targetY ?? 0;
+        rendererRef.current?.triggerHit(evt.targetEntityId ?? evt.entityId, tx, ty, evt.value ?? 0, false, '#ff7043');
+      } else if (evt.type === 'damage_tick') {
+        const target = predictionRef.current.localEntities.get(evt.entityId);
+        const tx = target?.position?.x ?? evt.targetX ?? 0;
+        const ty = target?.position?.y ?? evt.targetY ?? 0;
+        rendererRef.current?.triggerHit(evt.entityId, tx, ty, evt.value ?? 0, false, SPELLS[evt.spellId ?? '']?.color ?? '#ff5722');
+      } else if (evt.type === 'spell_committed' && evt.spellId) {
         retroSound.playSpellCast(evt.spellId);
         if (rendererRef.current) {
           const caster = predictionRef.current.localEntities.get(evt.entityId);
           const cx = caster?.position?.x ?? evt.targetX ?? 0;
           const cy = caster?.position?.y ?? evt.targetY ?? 0;
+          const spell = SPELLS[evt.spellId];
+          rendererRef.current.spawnParticleBurst(cx * 32 + 16, cy * 32 + 16, 14, spell?.glowColor ?? '#b388ff', 45, 3);
           rendererRef.current.spawnSpellEffect(evt.spellId, cx, cy, evt.targetX ?? cx, evt.targetY ?? cy);
         }
       } else if (evt.type === 'spell_impact' && evt.spellId) {
@@ -180,9 +238,12 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
           const target = predictionRef.current.localEntities.get(evt.entityId);
           const tx = target?.position?.x ?? evt.targetX ?? 0;
           const ty = target?.position?.y ?? evt.targetY ?? 0;
-          const text = evt.value! < 0 ? `${evt.value} DMG` : `+${evt.value} HP`;
-          const color = evt.value! < 0 ? '#ff5252' : '#69f0ae';
-          rendererRef.current.spawnFloatingText(tx, ty, text, color);
+          if ((evt.value ?? 0) < 0) {
+            const damage = Math.abs(evt.value!);
+            rendererRef.current.triggerHit(evt.entityId, tx, ty, damage, evt.spellId === 'meteor', SPELLS[evt.spellId]?.color ?? '#ff5252');
+          } else {
+            rendererRef.current.spawnFloatingText(tx, ty, `+${evt.value} HP`, '#69f0ae', 2.8);
+          }
         }
       } else if (evt.type === 'gather_committed' && evt.nodeId) {
         // Initial tool swing start sound
@@ -190,15 +251,27 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
         if (node) {
           retroSound.playGather(node.type);
           if (rendererRef.current) {
-            rendererRef.current.spawnParticleBurst(node.x * 32 + 16, node.y * 32 + 16, 4, node.color);
+            const quantity = evt.quantity ?? node.yieldQuantity;
+            const item = ITEMS[evt.itemId ?? node.yieldItemId];
+            const itemName = `${item?.pixelGlyph ?? ''} ${item?.name ?? 'ITEM'}`.trim();
+            const durationMs = evt.durationMs ?? 1200;
+            rendererRef.current.spawnParticleBurst(node.x * 32 + 16, node.y * 32 + 16, 12, node.color, 55, 3);
+            rendererRef.current.scheduleGatherFeedback(node.x, node.y, itemName, quantity, durationMs);
           }
         }
       } else if (evt.type === 'craft_committed') {
-        retroSound.playCraftSuccess();
         if (rendererRef.current) {
           const crafter = predictionRef.current.localEntities.get(evt.entityId);
           if (crafter?.position) {
-            rendererRef.current.spawnFloatingText(crafter.position.x, crafter.position.y, `FORGED +${evt.quantity} ${evt.itemId?.toUpperCase()}`, '#ffd54f');
+            const item = ITEMS[evt.itemId ?? ''];
+            const forge = serverRef.current.mapData.workstations.find((workstation) => workstation.type === 'forge');
+            const durationMs = (evt.durationPerUnitMs ?? 1000) * (evt.batchSize ?? 1);
+            rendererRef.current.startCraftEffect(
+              forge?.x ?? crafter.position.x,
+              forge?.y ?? crafter.position.y,
+              durationMs,
+              `FORGED +${evt.quantity} ${item?.pixelGlyph ?? ''} ${item?.name ?? evt.itemId?.toUpperCase() ?? 'ITEM'}`
+            );
           }
         }
       } else if (evt.type === 'spell_interrupted') {
@@ -656,6 +729,19 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
           className="absolute inset-0 w-full h-full cursor-crosshair pixel-art block"
         />
 
+        {playerHp <= 0 && (
+          <div className="defeated-overlay absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/75 pointer-events-none">
+            <div className="font-pixel text-2xl sm:text-4xl text-red-400 drop-shadow-[0_0_18px_rgba(248,113,113,0.8)]">DEFEATED</div>
+            <div className="mt-4 text-sm text-slate-200 font-mono">Returning to camp in a few seconds...</div>
+          </div>
+        )}
+
+        {craftNotification && (
+          <div key={craftNotification} className="craft-complete-toast absolute top-4 left-1/2 -translate-x-1/2 z-30 px-4 py-3 bg-emerald-950/95 border-2 border-emerald-400 rounded-lg text-emerald-100 font-pixel text-[10px] sm:text-xs shadow-[0_0_24px_rgba(52,211,153,0.65)]">
+            {craftNotification}
+          </div>
+        )}
+
         {/* Floating Quick Action Dock (Bottom Right) */}
         <div className="absolute bottom-4 right-4 flex items-center gap-2 z-20 pointer-events-auto">
           <button
@@ -697,6 +783,7 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
             currentMp={playerMp}
             maxMp={playerMaxMp}
             lastCastTimestamps={lastCastTimestamps}
+            lastGlobalCastTimestamp={lastGlobalCastTimestamp}
             activeCast={activeCast}
             now={now}
             onCastSpell={handleCastSpell}
