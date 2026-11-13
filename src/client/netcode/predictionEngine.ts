@@ -10,6 +10,8 @@ import { encodeCommand, decodeCommand, encodeEvent, decodeEvent, inspectWireMetr
 import { MultiTabNetwork } from './multiTabNetwork.ts';
 import { updateEntityMovement } from '../../shared/ecs/movementSystem.ts';
 import { isTileWalkable, RESOURCE_GATHER_RANGE } from '../../shared/domain/map.ts';
+import { type OptimisticAction } from '../canvas/latencyMasks.ts';
+import { computeProjectedSpellState, validateSpellCommand } from './spellValidation.ts';
 
 export interface NetworkPacketRecord {
   id: number;
@@ -47,6 +49,7 @@ export class PredictionEngine {
   public isConnected: boolean = true;
   public onEventReceived?: (event: ServerEvent) => void;
   public onCommandRejected?: (reason: string) => void;
+  public onOptimisticAction?: (action: OptimisticAction) => void;
 
   // Authoritative Server Shadow Ghost: Placed at the FINAL COMMITTED STATE
   public serverGhostPosition: ServerGhostState = {
@@ -198,11 +201,32 @@ export class PredictionEngine {
   }
 
   /**
+   * Computes effective spellbook & mana including unacknowledged optimistic casts
+   */
+  public getProjectedSpellState(entityId: number, now = Date.now()) {
+    return computeProjectedSpellState(this.localEntities.get(entityId), this.pendingCommands, now);
+  }
+
+  /**
    * Sends a client command over the simulated binary Protobuf network link
    */
   public sendCommand(cmd: ClientCommand): { success: boolean; reason?: string } {
     if (!this.isConnected) {
       return { success: false, reason: 'Disconnected from Aetheria server' };
+    }
+
+    // Client-side pre-validation: never send or optimistically animate spells that cannot be cast
+    if (cmd.type === 'cast_spell') {
+      const checkNow = cmd.clientTimestamp || Date.now();
+      const check = validateSpellCommand(
+        this.localEntities.get(cmd.entityId),
+        cmd,
+        this.pendingCommands,
+        checkNow
+      );
+      if (!check.canCast) {
+        return { success: false, reason: check.reason };
+      }
     }
 
     // 1. Encode to binary Protobuf
@@ -222,7 +246,7 @@ export class PredictionEngine {
     if (this.packetHistory.length > 50) this.packetHistory.pop();
 
     this.pendingCommands.push(cmd);
-    this.applyOptimisticCommand(cmd);
+    this.applyOptimisticCommand(cmd, true);
 
     const requestId = `${this.multiTab.tabId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
     this.pendingRequestCommands.set(requestId, cmd);
@@ -263,7 +287,7 @@ export class PredictionEngine {
     }
   }
 
-  private applyOptimisticCommand(cmd: ClientCommand) {
+  private applyOptimisticCommand(cmd: ClientCommand, emitFx = false) {
     const ent = this.localEntities.get(cmd.entityId);
     if (!ent) return;
 
@@ -277,24 +301,48 @@ export class PredictionEngine {
       ent.position.targetY = ty;
       ent.position.moving = true;
 
+      const dx = tx - ent.position.x;
+      const dy = ty - ent.position.y;
+      let moveDir: Direction = ent.position.dir;
+      if (Math.abs(dx) > Math.abs(dy)) {
+        moveDir = dx > 0 ? 'right' : 'left';
+      } else if (Math.abs(dy) > 0.01) {
+        moveDir = dy > 0 ? 'down' : 'up';
+      }
+
+      if (emitFx) {
+        this.onOptimisticAction?.({
+          type: 'move',
+          entityId: cmd.entityId,
+          x: ent.position.x,
+          y: ent.position.y,
+          targetX: tx,
+          targetY: ty,
+          dir: moveDir,
+        });
+      }
+
       // The GHOST is immediately placed at the FINAL COMMITTED STATE!
       if (cmd.entityId === this.localPlayerId) {
         this.serverGhostPosition.finalStateX = tx;
         this.serverGhostPosition.finalStateY = ty;
         this.serverGhostPosition.moving = true;
-
-        // Facing direction toward destination
-        const dx = tx - ent.position.x;
-        const dy = ty - ent.position.y;
-        if (Math.abs(dx) > Math.abs(dy)) {
-          this.serverGhostPosition.dir = dx > 0 ? 'right' : 'left';
-        } else if (Math.abs(dy) > 0.01) {
-          this.serverGhostPosition.dir = dy > 0 ? 'down' : 'up';
-        }
+        this.serverGhostPosition.dir = moveDir;
       }
     } else if (cmd.type === 'cast_spell' && cmd.entityId === this.localPlayerId) {
       if (ent.activeGather) {
         ent.activeGather = null;
+      }
+      if (emitFx && ent.position && cmd.spellId) {
+        this.onOptimisticAction?.({
+          type: 'cast_spell',
+          entityId: cmd.entityId,
+          x: ent.position.x,
+          y: ent.position.y,
+          targetX: cmd.targetX ?? ent.position.x,
+          targetY: cmd.targetY ?? ent.position.y,
+          spellId: cmd.spellId,
+        });
       }
       this.serverGhostPosition.isCasting = true;
       this.serverGhostPosition.castSpellId = cmd.spellId;
@@ -330,6 +378,17 @@ export class PredictionEngine {
           yieldQuantity: node.yieldQuantity,
         };
 
+        if (emitFx) {
+          this.onOptimisticAction?.({
+            type: 'gather',
+            entityId: cmd.entityId,
+            x: ent.position.x,
+            y: ent.position.y,
+            targetX: node.x,
+            targetY: node.y,
+          });
+        }
+
         if (cmd.entityId === this.localPlayerId) {
           this.serverGhostPosition.finalStateX = node.x;
           this.serverGhostPosition.finalStateY = node.y;
@@ -358,7 +417,7 @@ export class PredictionEngine {
       }
 
       for (const pendingCommand of this.pendingCommands) {
-        if (pendingCommand.entityId === cmd.entityId) this.applyOptimisticCommand(pendingCommand);
+        if (pendingCommand.entityId === cmd.entityId) this.applyOptimisticCommand(pendingCommand, false);
       }
     }
     console.warn(`[Netcode] Rollback executed for command ${cmd.type}: ${reason}`);
@@ -382,20 +441,24 @@ export class PredictionEngine {
 
     this.committedEvents.push(decodedEvent);
 
-    const completesCommand = [
-      'spell_committed',
-      'path_committed',
-      'gather_committed',
-      'craft_committed',
-      'trade_committed',
-      'item_used',
-    ].includes(event.type);
-    if (completesCommand && event.entityId === this.localPlayerId && this.pendingCommands.length > 0) {
-      const completedCommand = this.pendingCommands.shift();
-      for (const [requestId, pendingCommand] of this.pendingRequestCommands) {
-        if (pendingCommand === completedCommand) {
-          this.pendingRequestCommands.delete(requestId);
-          break;
+    const eventToCommandType: Record<string, ClientCommand['type'] | undefined> = {
+      spell_committed: 'cast_spell',
+      path_committed: 'move',
+      gather_committed: 'gather',
+      craft_committed: 'craft',
+      trade_committed: 'trade',
+      item_used: 'use_item',
+    };
+    const expectedCmdType = eventToCommandType[event.type];
+    if (expectedCmdType && event.entityId === this.localPlayerId && this.pendingCommands.length > 0) {
+      const idx = this.pendingCommands.findIndex((c) => c.type === expectedCmdType);
+      if (idx !== -1) {
+        const [completedCommand] = this.pendingCommands.splice(idx, 1);
+        for (const [requestId, pendingCommand] of this.pendingRequestCommands) {
+          if (pendingCommand === completedCommand) {
+            this.pendingRequestCommands.delete(requestId);
+            break;
+          }
         }
       }
     }

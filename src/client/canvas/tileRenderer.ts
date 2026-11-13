@@ -5,8 +5,9 @@
 
 import { TILE_SIZE, MAP_WIDTH, MAP_HEIGHT, type TileType, type ResourceNode, type Workstation } from '../../shared/domain/map.ts';
 import { type Entity } from '../../shared/ecs/types.ts';
-import { getPixelHumanSprite, getEnemySprite } from './pixelArtGenerator.ts';
+import { getPixelHumanSprite, getEnemySprite, type SpritePose } from './pixelArtGenerator.ts';
 import { SPELLS } from '../../shared/domain/spells.ts';
+import { LatencyMaskController, type OptimisticAction } from './latencyMasks.ts';
 
 export interface FloatingText {
   id: number;
@@ -36,19 +37,6 @@ export interface SpellVisualEffect {
   radius: number;
 }
 
-export interface Particle {
-  active: boolean;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  color: string;
-  size: number;
-  life: number;
-  maxLife: number;
-  alpha: number;
-}
-
 interface ScheduledFeedback {
   dueAt: number;
   x: number;
@@ -56,6 +44,8 @@ interface ScheduledFeedback {
   text: string;
   color: string;
   kind: 'gather' | 'craft';
+  targetEntityId?: number;
+  itemId?: string;
 }
 
 interface ActiveCraftEffect {
@@ -71,23 +61,21 @@ interface ActiveAttack {
   angle: number;
 }
 
-const MAX_PARTICLES = 256;
-
 export class TileRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private particles: Particle[];
   private floatingTexts: FloatingText[] = [];
   private activeSpellFx: SpellVisualEffect[] = [];
+  private readonly latencyMasks = new LatencyMaskController();
   private readonly hitEffects = new Map<number, number>();
   private readonly attackEffects = new Map<number, ActiveAttack>();
-  private readonly windupEffects = new Map<number, { startedAt: number; durationMs: number; color: string }>();
-  private readonly deathEffects = new Map<number, number>();
   private readonly scheduledFeedback: ScheduledFeedback[] = [];
   private readonly activeCraftEffects: ActiveCraftEffect[] = [];
+  private readonly nodeStrikeBurstGate = new Map<string, number>();
   private nextTextId = 1;
   private nextFxId = 1;
   public onCraftComplete?: (text: string) => void;
+  public onLootPickup?: (collectorEntityId: number) => void;
 
   public cameraX = 15 * TILE_SIZE;
   public cameraY = 12 * TILE_SIZE;
@@ -98,8 +86,9 @@ export class TileRenderer {
   // Screen shake
   public shakeTrauma = 0;
 
-  // Time dilation & slow motion
+  // Time dilation & dynamic latency scaling
   public timeScale = 1.0;
+  public pingMs = 120;
 
   // Authoritative Server Shadow Ghost (Placed at the FINAL COMMITTED STATE)
   public showServerGhost = true;
@@ -122,22 +111,39 @@ export class TileRenderer {
     this.ctx = ctx;
     this.ctx.imageSmoothingEnabled = false;
 
-    // Pre-allocate zero-GC particle pool
-    this.particles = new Array(MAX_PARTICLES);
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      this.particles[i] = {
-        active: false,
-        x: 0,
-        y: 0,
-        vx: 0,
-        vy: 0,
-        color: '#ffffff',
-        size: 2,
-        life: 0,
-        maxLife: 1,
-        alpha: 1,
-      };
-    }
+    this.latencyMasks.onLootReveal = (chest) => {
+      if (chest.targetEntityId !== undefined) {
+        this.latencyMasks.spawnHoverLoot({
+          targetEntityId: chest.targetEntityId,
+          itemId: chest.itemId || 'gold_coin',
+          x: chest.x,
+          y: chest.y,
+          label: chest.label,
+          color: chest.color,
+          scatterAngle: 0.6,
+        });
+        if (chest.itemId === 'gold_coin') {
+          this.latencyMasks.spawnHoverLoot({
+            targetEntityId: chest.targetEntityId,
+            itemId: 'gold_coin',
+            x: chest.x,
+            y: chest.y,
+            label: '',
+            color: '#ffeb3b',
+            scatterAngle: 2.5,
+          });
+        }
+      } else {
+        this.spawnFloatingText(chest.x, chest.y - 0.25, chest.label, chest.color, 2.8);
+      }
+    };
+
+    this.latencyMasks.onLootCollected = (loot) => {
+      if (loot.label) {
+        this.spawnFloatingText(loot.x, loot.y - 0.3, loot.label, loot.color, 2.5);
+      }
+      this.onLootPickup?.(loot.targetEntityId);
+    };
   }
 
   public resize(width: number, height: number) {
@@ -148,6 +154,10 @@ export class TileRenderer {
 
   public addCameraTrauma(amount: number) {
     this.shakeTrauma = Math.min(1.0, this.shakeTrauma + amount);
+  }
+
+  public triggerOptimisticAction(action: OptimisticAction) {
+    this.latencyMasks.triggerOptimisticAction(action, this.pingMs);
   }
 
   public spawnFloatingText(x: number, y: number, text: string, color = '#ffffff', lifespan = 2.4) {
@@ -164,12 +174,8 @@ export class TileRenderer {
     });
   }
 
-  public triggerWindup(entityId: number, color: string, durationMs: number) {
-    this.windupEffects.set(entityId, {
-      startedAt: Date.now(),
-      durationMs: Math.max(900, durationMs + 650),
-      color,
-    });
+  public triggerWindup(entityId: number, color: string, durationMs: number, spellId?: string) {
+    this.latencyMasks.triggerWindup(entityId, color, durationMs, this.pingMs, spellId);
   }
 
   public triggerAttack(entityId: number, x: number, y: number, targetX: number, targetY: number, durationMs: number) {
@@ -180,23 +186,46 @@ export class TileRenderer {
     });
   }
 
-  public triggerDeath(entityId: number, x: number, y: number) {
-    this.deathEffects.set(entityId, Date.now());
-    this.windupEffects.delete(entityId);
-    this.spawnParticleBurst(x * TILE_SIZE + 16, y * TILE_SIZE + 16, 22, '#b0bec5', 48, 3);
-    this.spawnFloatingText(x, y, 'DEFEATED', '#b0bec5', 2.8);
+  public triggerDeath(
+    entityId: number,
+    x: number,
+    y: number,
+    sourceX?: number,
+    sourceY?: number,
+    isEnemy?: boolean,
+    killerId?: number
+  ) {
+    this.hitEffects.delete(entityId);
+    const weaponType = isEnemy ? 'dagger' : 'sword';
+    this.latencyMasks.triggerRagdoll(entityId, x, y, sourceX, sourceY, weaponType);
+    if (isEnemy) {
+      this.latencyMasks.spawnLootChest(x, y, 'BOUNTY CLAIMED', '#ffd54f', this.pingMs, killerId, 'gold_coin');
+    } else {
+      this.spawnFloatingText(x, y, 'DEFEATED', '#b0bec5', 2.8);
+    }
   }
 
   public triggerRespawn(entityId: number, x: number, y: number) {
-    this.deathEffects.delete(entityId);
-    this.windupEffects.delete(entityId);
-    this.spawnParticleBurst(x * TILE_SIZE + 16, y * TILE_SIZE + 16, 30, '#80deea', 90, 3);
+    this.latencyMasks.clearRagdoll(entityId, x, y);
     this.spawnFloatingText(x, y, 'REBORN', '#80deea', 2.8);
   }
 
-  public triggerHit(entityId: number, x: number, y: number, damage: number, isCritical: boolean, color: string) {
+  public triggerHit(
+    entityId: number,
+    x: number,
+    y: number,
+    damage: number,
+    isCritical: boolean,
+    color: string,
+    attackerId?: number
+  ) {
     this.hitEffects.set(entityId, Date.now());
-    this.spawnParticleBurst(x * TILE_SIZE + 16, y * TILE_SIZE + 16, isCritical ? 20 : 12, color, isCritical ? 110 : 75, 3);
+    this.latencyMasks.triggerHitstop(entityId, this.pingMs, isCritical);
+    if (attackerId !== undefined) {
+      this.latencyMasks.triggerHitstop(attackerId, this.pingMs, isCritical);
+    }
+    this.latencyMasks.emitTypedParticles('spark', x * TILE_SIZE + 16, y * TILE_SIZE + 14, isCritical ? 14 : 8, color, isCritical ? 105 : 70, 2);
+    this.latencyMasks.emitTypedParticles('dust', x * TILE_SIZE + 16, y * TILE_SIZE + 22, isCritical ? 8 : 4, '#8d6e63', 45, 3);
     this.addCameraTrauma(isCritical ? 0.22 : 0.1);
     this.spawnFloatingText(
       x,
@@ -207,7 +236,15 @@ export class TileRenderer {
     );
   }
 
-  public scheduleGatherFeedback(x: number, y: number, itemText: string, quantity: number, durationMs: number) {
+  public scheduleGatherFeedback(
+    x: number,
+    y: number,
+    itemText: string,
+    quantity: number,
+    durationMs: number,
+    targetEntityId?: number,
+    itemId?: string
+  ) {
     this.scheduledFeedback.push({
       dueAt: Date.now() + durationMs,
       x,
@@ -215,10 +252,19 @@ export class TileRenderer {
       text: `+${quantity} ${itemText}`,
       color: '#b9f6ca',
       kind: 'gather',
+      targetEntityId,
+      itemId,
     });
   }
 
-  public startCraftEffect(x: number, y: number, durationMs: number, notification: string) {
+  public startCraftEffect(
+    x: number,
+    y: number,
+    durationMs: number,
+    notification: string,
+    targetEntityId?: number,
+    itemId?: string
+  ) {
     const now = Date.now();
     this.activeCraftEffects.push({ x, y, endsAt: now + durationMs, nextSparkAt: now });
     this.scheduledFeedback.push({
@@ -228,12 +274,18 @@ export class TileRenderer {
       text: notification,
       color: '#69f0ae',
       kind: 'craft',
+      targetEntityId,
+      itemId,
     });
   }
 
-  public spawnSpellEffect(spellId: string, sourceX: number, sourceY: number, targetX: number, targetY: number) {
+  public spawnSpellEffect(entityId: number, spellId: string, sourceX: number, sourceY: number, targetX: number, targetY: number) {
     const def = SPELLS[spellId];
     if (!def) return;
+
+    this.latencyMasks.adoptServerSpell(spellId, entityId, sourceX, sourceY, targetX, targetY, this.pingMs);
+    if (spellId === 'blink') return; // Handled via pixel-column dissolve & stone doorway portal
+
     this.activeSpellFx.push({
       id: this.nextFxId++,
       spellId,
@@ -242,7 +294,7 @@ export class TileRenderer {
       targetX,
       targetY,
       startedAt: Date.now(),
-      durationMs: spellId === 'fireball' ? 450 : spellId === 'meteor' ? 900 : 300,
+      durationMs: spellId === 'fireball' ? 450 : spellId === 'meteor' ? 900 : 340,
       elapsedMs: 0,
       currentX: sourceX,
       currentY: sourceY,
@@ -252,48 +304,17 @@ export class TileRenderer {
   }
 
   public spawnParticleBurst(x: number, y: number, count: number, color: string, speed = 60, size = 3) {
-    let spawned = 0;
-    for (let i = 0; i < MAX_PARTICLES && spawned < count; i++) {
-      const p = this.particles[i];
-      if (!p.active) {
-        const angle = Math.random() * Math.PI * 2;
-        const spd = (Math.random() * 0.7 + 0.3) * speed;
-        p.active = true;
-        p.x = x;
-        p.y = y;
-        p.vx = Math.cos(angle) * spd;
-        p.vy = Math.sin(angle) * spd;
-        p.color = color;
-        p.size = size + Math.random() * 2;
-        p.life = 0;
-        p.maxLife = 0.4 + Math.random() * 0.4;
-        p.alpha = 1.0;
-        spawned++;
-      }
-    }
+    this.latencyMasks.emitTypedParticles('spark', x, y, count, color, speed, size);
   }
 
-  public update(dt: number, now: number) {
+  public update(dt: number, now: number, entities: Entity[] = []) {
     const simDt = dt * this.timeScale;
+
+    this.latencyMasks.update(dt, this.timeScale, this.pingMs, entities);
 
     // Camera shake decay
     if (this.shakeTrauma > 0) {
       this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.2);
-    }
-
-    // Update particles
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      const p = this.particles[i];
-      if (p.active) {
-        p.life += simDt;
-        if (p.life >= p.maxLife) {
-          p.active = false;
-        } else {
-          p.x += p.vx * simDt;
-          p.y += p.vy * simDt;
-          p.alpha = 1.0 - (p.life / p.maxLife);
-        }
-      }
     }
 
     // Update floating combat texts
@@ -309,25 +330,48 @@ export class TileRenderer {
       }
     }
 
+    // Blacksmith anvil hammer sparks & quench steam during active craft
     for (let i = this.activeCraftEffects.length - 1; i >= 0; i--) {
       const effect = this.activeCraftEffects[i];
       if (now >= effect.endsAt) {
         this.activeCraftEffects.splice(i, 1);
       } else if (now >= effect.nextSparkAt) {
-        this.spawnParticleBurst(effect.x * TILE_SIZE + 16, effect.y * TILE_SIZE + 8, 5, '#ffb300', 42, 3);
-        this.spawnParticleBurst(effect.x * TILE_SIZE + 16, effect.y * TILE_SIZE + 8, 3, '#fff59d', 30, 2);
-        effect.nextSparkAt = now + 110;
+        this.latencyMasks.emitTypedParticles('spark', effect.x * TILE_SIZE + 16, effect.y * TILE_SIZE + 8, 6, '#ffb300', 68, 2);
+        this.latencyMasks.emitTypedParticles('steam', effect.x * TILE_SIZE + 16, effect.y * TILE_SIZE + 6, 3, '#cfd8dc', 28, 3);
+        effect.nextSparkAt = now + Math.max(100, Math.round(130 / Math.max(0.25, this.timeScale)));
       }
     }
 
+    // Scheduled gather loot chests & craft anvil completion quench
     for (let i = this.scheduledFeedback.length - 1; i >= 0; i--) {
       const feedback = this.scheduledFeedback[i];
       if (now < feedback.dueAt) continue;
-      this.spawnFloatingText(feedback.x, feedback.y, feedback.text, feedback.color, 2.8);
       if (feedback.kind === 'gather') {
-        this.spawnParticleBurst(feedback.x * TILE_SIZE + 16, feedback.y * TILE_SIZE + 8, 12, '#a5d6a7', 35, 3);
+        this.latencyMasks.emitTypedParticles('debris', feedback.x * TILE_SIZE + 16, feedback.y * TILE_SIZE + 14, 10, '#a5d6a7', 52, 2);
+        this.latencyMasks.spawnLootChest(
+          feedback.x,
+          feedback.y,
+          feedback.text,
+          feedback.color,
+          this.pingMs,
+          feedback.targetEntityId,
+          feedback.itemId
+        );
       } else {
-        this.spawnParticleBurst(feedback.x * TILE_SIZE + 16, feedback.y * TILE_SIZE + 8, 28, '#69f0ae', 85, 4);
+        if (feedback.targetEntityId !== undefined) {
+          this.latencyMasks.spawnHoverLoot({
+            targetEntityId: feedback.targetEntityId,
+            itemId: feedback.itemId || 'iron_ingot',
+            x: feedback.x,
+            y: feedback.y,
+            label: feedback.text,
+            color: feedback.color,
+          });
+        } else {
+          this.spawnFloatingText(feedback.x, feedback.y, feedback.text, feedback.color, 2.8);
+        }
+        this.latencyMasks.emitTypedParticles('spark', feedback.x * TILE_SIZE + 16, feedback.y * TILE_SIZE + 8, 18, '#ffd54f', 92, 2);
+        this.latencyMasks.emitTypedParticles('steam', feedback.x * TILE_SIZE + 16, feedback.y * TILE_SIZE + 6, 12, '#eceff1', 42, 4);
         this.addCameraTrauma(0.12);
         this.onCraftComplete?.(feedback.text);
       }
@@ -343,28 +387,33 @@ export class TileRenderer {
       fx.currentX = fx.sourceX + (fx.targetX - fx.sourceX) * progress;
       fx.currentY = fx.sourceY + (fx.targetY - fx.sourceY) * progress;
 
-      // Trailing sparks
-      if (Math.random() < 0.6) {
-        this.spawnParticleBurst(
-          fx.currentX * TILE_SIZE + 16,
-          fx.currentY * TILE_SIZE + 16,
-          2,
-          fx.color,
-          30 * this.timeScale,
-          2
-        );
+      // Typed projectile trail
+      if (Math.random() < 0.55) {
+        if (fx.spellId === 'fireball' || fx.spellId === 'meteor') {
+          this.latencyMasks.emitTypedParticles('smoke', fx.currentX * TILE_SIZE + 16, fx.currentY * TILE_SIZE + 14, 1, '#455a64', 20, 3);
+          this.latencyMasks.emitTypedParticles('ember', fx.currentX * TILE_SIZE + 16, fx.currentY * TILE_SIZE + 14, 1, '#ff9800', 28, 2);
+        } else if (fx.spellId === 'frostnova') {
+          this.latencyMasks.emitTypedParticles('shard', fx.targetX * TILE_SIZE + 16, fx.targetY * TILE_SIZE + 16, 1, '#80d8ff', 42, 2);
+        } else if (fx.spellId === 'restoration') {
+          this.latencyMasks.emitTypedParticles('ember', fx.targetX * TILE_SIZE + 16, fx.targetY * TILE_SIZE + 18, 1, '#69f0ae', 25, 2);
+        }
       }
 
       if (progress >= 1) {
-        // Impact detonation burst
-        this.spawnParticleBurst(
-          fx.targetX * TILE_SIZE + 16,
-          fx.targetY * TILE_SIZE + 16,
-          fx.spellId === 'meteor' ? 36 : 18,
-          fx.color,
-          90 * Math.max(0.5, this.timeScale),
-          4
-        );
+        if (fx.spellId === 'meteor') {
+          // Crater stone debris + dense ash smoke cloud
+          this.latencyMasks.emitTypedParticles('debris', fx.targetX * TILE_SIZE + 16, fx.targetY * TILE_SIZE + 16, 22, '#78909c', 110, 3);
+          this.latencyMasks.emitTypedParticles('smoke', fx.targetX * TILE_SIZE + 16, fx.targetY * TILE_SIZE + 16, 16, '#37474f', 52, 5);
+          this.latencyMasks.emitTypedParticles('ember', fx.targetX * TILE_SIZE + 16, fx.targetY * TILE_SIZE + 16, 14, '#ff5722', 95, 2);
+        } else if (fx.spellId === 'fireball') {
+          this.latencyMasks.emitTypedParticles('smoke', fx.targetX * TILE_SIZE + 16, fx.targetY * TILE_SIZE + 16, 10, '#455a64', 42, 4);
+          this.latencyMasks.emitTypedParticles('ember', fx.targetX * TILE_SIZE + 16, fx.targetY * TILE_SIZE + 16, 12, '#ff7043', 82, 2);
+        } else if (fx.spellId === 'frostnova') {
+          this.latencyMasks.emitTypedParticles('shard', fx.targetX * TILE_SIZE + 16, fx.targetY * TILE_SIZE + 16, 16, '#80d8ff', 96, 2);
+          this.latencyMasks.emitTypedParticles('steam', fx.targetX * TILE_SIZE + 16, fx.targetY * TILE_SIZE + 16, 8, '#e1f5fe', 38, 3);
+        } else {
+          this.latencyMasks.emitTypedParticles('ember', fx.targetX * TILE_SIZE + 16, fx.targetY * TILE_SIZE + 16, 10, '#b9f6ca', 48, 2);
+        }
         this.addCameraTrauma(fx.spellId === 'meteor' ? 0.35 : 0.15);
         this.activeSpellFx.splice(i, 1);
       }
@@ -387,13 +436,14 @@ export class TileRenderer {
     ctx.fillStyle = '#0b0d13';
     ctx.fillRect(0, 0, w, h);
 
-    // Track focused player for camera
+    // Track focused player's visual position for smooth camera follow
     const player = entities.find((e) => e.id === focusedPlayerId);
     if (player && player.position) {
-      const targetCamX = player.position.x * TILE_SIZE + 16;
-      const targetCamY = player.position.y * TILE_SIZE + 16;
-      this.cameraX += (targetCamX - this.cameraX) * 0.12;
-      this.cameraY += (targetCamY - this.cameraY) * 0.12;
+      const maskState = this.latencyMasks.getEntityVisualMaskState(player);
+      const targetCamX = maskState.visualX * TILE_SIZE + 16;
+      const targetCamY = maskState.visualY * TILE_SIZE + 16;
+      this.cameraX += (targetCamX - this.cameraX) * 0.14;
+      this.cameraY += (targetCamY - this.cameraY) * 0.14;
     }
 
     // Camera shake calculation (trauma^2)
@@ -402,7 +452,6 @@ export class TileRenderer {
     const shakeY = (Math.random() * 2 - 1) * shakeOffset;
 
     ctx.save();
-    // Center camera
     ctx.translate(w / 2 + shakeX, h / 2 + shakeY);
     ctx.scale(this.zoom, this.zoom);
     ctx.translate(-Math.round(this.cameraX), -Math.round(this.cameraY));
@@ -416,11 +465,15 @@ export class TileRenderer {
     // 3. Render Target Cursor Reticle
     this.renderTargetReticle();
 
-    // 4. Render Spell Casting Circles on Ground
-    this.renderCastingRuneCircles(entities, now);
+    // 4. Render Grounded Stone-Floor Chant Runes
+    this.renderGroundChantMarkers(entities, now);
 
-    // 4b. Render Authoritative Server Ghost & Netcode Tether
+    // 4b. Render Authoritative Server Ghost & Rubber-Band Tether
     this.renderServerGhost(player, now);
+
+    // 4c. Render Dropped Ragdoll Weapons & Blink Portals
+    this.latencyMasks.renderDroppedRagdollProps(ctx);
+    this.latencyMasks.renderPortals(ctx);
 
     // 5. Render Entities (sorted by Y for correct 2.5D depth)
     const sortedEntities = [...entities].sort((a, b) => {
@@ -433,14 +486,19 @@ export class TileRenderer {
       this.renderEntity(ent, focusedPlayerId, now);
     }
 
-    // 5b. Render Gathering & Mining Tool Animations, Progress Bars, and Impact Sparks
-    this.renderGatheringActions(entities, resourceNodes, now);
+    // 5b. Render Gathering & Mining Tool Animations, Progress Bars
+    this.renderGatheringActions(entities, now);
 
-    // 6. Render In-Flight Spell FX
+    // 5c. Render Animated Pixel Loot Chests & Hovering Magnetic Loot Drops
+    this.latencyMasks.renderLootChests(ctx);
+    this.latencyMasks.renderHoverLoot(ctx);
+
+    // 6. Render Client Fake Spell Tracers & Server Spell Projectiles
+    this.latencyMasks.renderTracers(ctx);
     this.renderSpellProjectiles(now);
 
-    // 7. Render Particles
-    this.renderParticles();
+    // 7. Render Typed Pixel Particles (Debris, Smoke, Sparks, Dust, Embers, Shards, Steam)
+    this.latencyMasks.renderParticles(ctx);
 
     // 8. Render Floating Combat Text
     this.renderFloatingText();
@@ -460,7 +518,6 @@ export class TileRenderer {
 
         switch (type) {
           case 'stone_wall':
-            // High castle stone wall
             ctx.fillStyle = '#263238';
             ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
             ctx.fillStyle = '#37474f';
@@ -470,7 +527,6 @@ export class TileRenderer {
             break;
 
           case 'cobble':
-            // Dark cobblestone plaza
             ctx.fillStyle = '#1c222d';
             ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
             ctx.fillStyle = '#2d3748';
@@ -480,10 +536,8 @@ export class TileRenderer {
             break;
 
           case 'grass':
-            // Retro mossy grass
             ctx.fillStyle = '#1e382b';
             ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
-            // Subtle tufts
             ctx.fillStyle = '#2d533f';
             if ((x + y * 7) % 5 === 0) {
               ctx.fillRect(px + 6, py + 8, 3, 4);
@@ -492,7 +546,6 @@ export class TileRenderer {
             break;
 
           case 'dirt':
-            // Earthy gravel around crystal grove
             ctx.fillStyle = '#3e2723';
             ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
             ctx.fillStyle = '#4e342e';
@@ -501,7 +554,6 @@ export class TileRenderer {
             break;
 
           case 'water':
-            // Animated planar water
             ctx.fillStyle = '#0d47a1';
             ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
             ctx.fillStyle = waterAnim > 0.5 ? '#1976d2' : '#1565c0';
@@ -510,7 +562,6 @@ export class TileRenderer {
             break;
 
           case 'wood_plank':
-            // Bridge or forge timber floor
             ctx.fillStyle = '#4e342e';
             ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
             ctx.fillStyle = '#5d4037';
@@ -521,7 +572,6 @@ export class TileRenderer {
             break;
         }
 
-        // Subtle grid seam
         ctx.strokeStyle = 'rgba(0,0,0,0.15)';
         ctx.strokeRect(px, py, TILE_SIZE, TILE_SIZE);
       }
@@ -537,32 +587,55 @@ export class TileRenderer {
       const py = ws.y * TILE_SIZE;
 
       if (ws.type === 'forge') {
-        // The Grand Forge Anvil & Flaming Hearth
+        const isForging = this.activeCraftEffects.some((e) => Math.hypot(e.x - ws.x, e.y - ws.y) < 1.5);
+        // Stone hearth base + dark iron anvil
         ctx.fillStyle = '#263238';
         ctx.fillRect(px + 4, py + 12, 24, 16);
         ctx.fillStyle = '#78909c';
-        ctx.fillRect(px + 8, py + 6, 16, 8); // Anvil top
+        ctx.fillRect(px + 8, py + 6, 16, 8);
+        ctx.fillStyle = '#cfd8dc';
+        ctx.fillRect(px + 9, py + 6, 14, 2);
 
         // Animated Forge Fire
-        const fireH = 6 + Math.sin(now / 150) * 3;
+        const fireH = (isForging ? 8 : 5) + Math.round(Math.sin(now / 130) * 2);
         ctx.fillStyle = '#ff5722';
         ctx.fillRect(px + 10, py - fireH + 4, 12, fireH);
         ctx.fillStyle = '#ffeb3b';
-        ctx.fillRect(px + 13, py - fireH + 6, 6, fireH * 0.7);
+        ctx.fillRect(px + 13, py - fireH + 6, 6, Math.max(2, Math.round(fireH * 0.7)));
 
-        // Label
+        // Animated smithing hammer strike on anvil when crafting
+        if (isForging) {
+          const strike = Math.sin(now / 70) > 0.2;
+          ctx.save();
+          ctx.translate(px + 20, py + 6);
+          ctx.rotate(strike ? -0.25 : -1.0);
+          ctx.fillStyle = '#6d4c41';
+          ctx.fillRect(-6, -1, 7, 2);
+          ctx.fillStyle = '#b0bec5';
+          ctx.fillRect(-9, -3, 4, 6);
+          ctx.restore();
+        }
+
         ctx.fillStyle = '#ffd54f';
         ctx.font = '7px "Press Start 2P"';
         ctx.textAlign = 'center';
         ctx.fillText('FORGE', px + 16, py - 6);
       } else if (ws.type === 'alchemy') {
-        // Alchemy Table with glowing beaker
+        // Wooden workbench + pixel glass alembic cauldron & bubbling droplet
         ctx.fillStyle = '#4e342e';
         ctx.fillRect(px + 4, py + 10, 24, 18);
-        ctx.fillStyle = '#00e5ff';
-        ctx.beginPath();
-        ctx.arc(px + 16, py + 10, 5, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillStyle = '#3e2723';
+        ctx.fillRect(px + 6, py + 12, 20, 4);
+        // Glass flask body & brass neck
+        ctx.fillStyle = '#263238';
+        ctx.fillRect(px + 11, py + 6, 10, 8);
+        ctx.fillStyle = '#00acc1';
+        ctx.fillRect(px + 12, py + 8, 8, 5);
+        ctx.fillStyle = '#80deea';
+        ctx.fillRect(px + 14, py + 3, 4, 4);
+        const bubbleY = Math.round(((now / 180) % 4));
+        ctx.fillStyle = '#e0f7fa';
+        ctx.fillRect(px + 15, py + 2 - bubbleY, 2, 2);
 
         ctx.fillStyle = '#80d8ff';
         ctx.font = '7px "Press Start 2P"';
@@ -573,81 +646,81 @@ export class TileRenderer {
 
     // Render Resource Nodes
     for (const node of resourceNodes) {
-      // Check if any entity is actively striking this node
       let isNodeBeingGathered = false;
       let isNodeBeingStruck = false;
+      let strikeCycleIndex = -1;
       for (const ent of entities) {
         if (ent.activeGather?.nodeId === node.id) {
           isNodeBeingGathered = true;
           const prog = Math.min(1, Math.max(0, (now - ent.activeGather.startedAt) / ent.activeGather.durationMs));
-          const cycle = (prog * 3) % 1.0;
-          if (cycle >= 0.60 && cycle <= 0.82) {
+          const totalCycle = prog * 3;
+          strikeCycleIndex = Math.floor(totalCycle);
+          const cycle = totalCycle % 1.0;
+          if (cycle >= 0.62 && cycle <= 0.80) {
             isNodeBeingStruck = true;
           }
           break;
         }
       }
 
-      const shakeOffset = isNodeBeingGathered ? Math.round((Math.random() * 2 - 1) * (isNodeBeingStruck ? 3 : 1)) : 0;
+      // Emit crisp directional rock/wood/crystal debris chips on each strike impact (no yellow halo arc)
+      if (isNodeBeingStruck) {
+        const prevCycle = this.nodeStrikeBurstGate.get(node.id);
+        if (prevCycle !== strikeCycleIndex) {
+          this.nodeStrikeBurstGate.set(node.id, strikeCycleIndex);
+          if (node.type === 'iron_ore') {
+            this.latencyMasks.emitTypedParticles('debris', node.x * TILE_SIZE + 16, node.y * TILE_SIZE + 16, 7, '#90a4ae', 75, 2);
+            this.latencyMasks.emitTypedParticles('spark', node.x * TILE_SIZE + 16, node.y * TILE_SIZE + 14, 5, '#ffd54f', 82, 2);
+          } else if (node.type === 'oak_wood') {
+            this.latencyMasks.emitTypedParticles('debris', node.x * TILE_SIZE + 16, node.y * TILE_SIZE + 16, 7, '#8d6e63', 68, 2);
+            this.latencyMasks.emitTypedParticles('debris', node.x * TILE_SIZE + 16, node.y * TILE_SIZE + 10, 4, '#43a047', 48, 2);
+          } else {
+            this.latencyMasks.emitTypedParticles('shard', node.x * TILE_SIZE + 16, node.y * TILE_SIZE + 14, 7, '#80d8ff', 72, 2);
+          }
+        }
+      } else if (!isNodeBeingGathered) {
+        this.nodeStrikeBurstGate.delete(node.id);
+      }
+
+      const shakeOffset = isNodeBeingStruck ? Math.round(Math.sin(now / 15) * 2) : isNodeBeingGathered ? Math.round(Math.sin(now / 35)) : 0;
       const px = node.x * TILE_SIZE + shakeOffset;
-      const py = node.y * TILE_SIZE + shakeOffset;
+      const py = node.y * TILE_SIZE;
       const isDepleted = now < (node.lastHarvestTimestamp + node.respawnTimeMs);
 
       ctx.save();
-      const impactPulse = isNodeBeingGathered ? 1 + Math.sin(now / 42) * 0.11 : 1 + Math.sin(now / 230) * 0.015;
+      const impactSquash = isNodeBeingStruck ? 1.08 : 1.0;
       ctx.translate(px + 16, py + 16);
-      ctx.rotate(isNodeBeingGathered ? Math.sin(now / 32) * 0.045 : 0);
-      ctx.scale(impactPulse, 2 - impactPulse);
+      ctx.scale(impactSquash, 2 - impactSquash);
       ctx.translate(-(px + 16), -(py + 16));
 
-      if (isNodeBeingStruck) {
-        ctx.fillStyle = 'rgba(255, 213, 79, 0.22)';
-        ctx.beginPath();
-        ctx.arc(px + 16, py + 16, 20, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
       if (node.type === 'iron_ore') {
-        // Rock crag
         ctx.fillStyle = isDepleted ? '#37474f' : '#607d8b';
-        ctx.beginPath();
-        ctx.ellipse(px + 16, py + 20, 13, 9, 0, 0, Math.PI * 2);
-        ctx.fill();
-
+        ctx.fillRect(px + 5, py + 14, 22, 12);
+        ctx.fillRect(px + 8, py + 11, 16, 15);
         if (!isDepleted) {
-          // Iron metallic veins
           ctx.fillStyle = '#eceff1';
           ctx.fillRect(px + 9, py + 16, 5, 4);
           ctx.fillRect(px + 17, py + 13, 6, 5);
           ctx.fillRect(px + 14, py + 21, 7, 3);
         }
       } else if (node.type === 'oak_wood') {
-        // Ancient Oak Tree
         ctx.fillStyle = '#5d4037';
-        ctx.fillRect(px + 12, py + 14, 8, 16); // Trunk
-
-        // Foliage canopy
+        ctx.fillRect(px + 12, py + 14, 8, 16);
         ctx.fillStyle = isDepleted ? '#33691e' : '#2e7d32';
-        ctx.beginPath();
-        ctx.arc(px + 16, py + 8, isDepleted ? 10 : 15, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#43a047';
-        ctx.beginPath();
-        ctx.arc(px + 13, py + 5, 7, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillRect(px + 4, py + 2, 24, 15);
+        ctx.fillRect(px + 7, py - 2, 18, 19);
+        if (!isDepleted) {
+          ctx.fillStyle = '#43a047';
+          ctx.fillRect(px + 8, py + 1, 10, 8);
+        }
       } else if (node.type === 'moonstone') {
-        // Moonstone Crystal Spire
-        const pulse = Math.sin(now / 300) * 0.2 + 0.8;
-        ctx.fillStyle = isDepleted ? '#37474f' : `rgba(41, 182, 246, ${pulse})`;
-
-        // Crystal spire polygon
+        ctx.fillStyle = isDepleted ? '#37474f' : '#29b6f6';
         ctx.beginPath();
         ctx.moveTo(px + 16, py - (isDepleted ? 2 : 8));
         ctx.lineTo(px + 24, py + 22);
         ctx.lineTo(px + 8, py + 22);
         ctx.closePath();
         ctx.fill();
-
         if (!isDepleted) {
           ctx.fillStyle = '#e1f5fe';
           ctx.fillRect(px + 14, py + 6, 4, 10);
@@ -679,7 +752,6 @@ export class TileRenderer {
     ctx.lineWidth = 1.5;
     ctx.strokeRect(px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
 
-    // Reticle corner pips
     ctx.fillStyle = '#00e5ff';
     ctx.fillRect(px, py, 4, 4);
     ctx.fillRect(px + TILE_SIZE - 4, py, 4, 4);
@@ -687,7 +759,7 @@ export class TileRenderer {
     ctx.fillRect(px + TILE_SIZE - 4, py + TILE_SIZE - 4, 4, 4);
   }
 
-  private renderCastingRuneCircles(entities: Entity[], now: number) {
+  private renderGroundChantMarkers(entities: Entity[], now: number) {
     const ctx = this.ctx;
     for (const ent of entities) {
       if (!ent.spellbook?.activeCast || !ent.position) continue;
@@ -695,37 +767,30 @@ export class TileRenderer {
       const def = SPELLS[cast.spellId];
       if (!def) continue;
 
-      const px = ent.position.x * TILE_SIZE + 16;
-      const py = ent.position.y * TILE_SIZE + 20;
-      const progress = Math.min(1, (now - cast.startedAt) / cast.castDurationMs);
+      const maskState = this.latencyMasks.getEntityVisualMaskState(ent);
+      const px = Math.round(maskState.visualX * TILE_SIZE + 16);
+      const py = Math.round(maskState.visualY * TILE_SIZE + 22);
+      const progress = Math.min(1, (now - cast.startedAt) / Math.max(1, cast.castDurationMs));
 
-      // Rotating incantation magic circle on the ground
+      // Grounded stone-chalk glyphs & progress notches at feet (replaces glowing concentric neon arcs)
       ctx.save();
-      ctx.translate(px, py);
-      ctx.rotate((now / 400) % (Math.PI * 2));
+      ctx.fillStyle = 'rgba(11, 14, 20, 0.55)';
+      ctx.fillRect(px - 12, py - 3, 24, 6);
 
-      ctx.strokeStyle = def.color;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(0, 0, 18, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Inner rune ring
-      ctx.strokeStyle = def.glowColor;
-      ctx.beginPath();
-      ctx.arc(0, 0, 12, 0, Math.PI * 2 * progress);
-      ctx.stroke();
-
-      // Runic glyphs around circle
       ctx.fillStyle = def.color;
-      ctx.font = '8px monospace';
+      ctx.font = '7px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(def.runeSymbol, 14, 0);
-      ctx.fillText(def.runeSymbol, -14, 0);
-      ctx.fillText(def.runeSymbol, 0, 14);
-      ctx.fillText(def.runeSymbol, 0, -14);
+      ctx.fillText(def.runeSymbol, px - 12, py);
+      ctx.fillText(def.runeSymbol, px + 12, py);
 
+      // Stepped incantation progress ticks beneath boots
+      const totalTicks = 6;
+      const litTicks = Math.floor(progress * totalTicks);
+      for (let t = 0; t < totalTicks; t++) {
+        ctx.fillStyle = t <= litTicks ? def.color : '#263238';
+        ctx.fillRect(px - 11 + t * 4, py + 4, 3, 2);
+      }
       ctx.restore();
     }
   }
@@ -734,56 +799,29 @@ export class TileRenderer {
     if (!this.showServerGhost || !this.serverGhost || !player?.position) return;
     const ctx = this.ctx;
 
-    // GHOST IS AT THE COMMITTED FINAL STATE!
+    const maskState = this.latencyMasks.getEntityVisualMaskState(player);
     const fx = this.serverGhost.finalStateX;
     const fy = this.serverGhost.finalStateY;
     const gx = Math.round(fx * TILE_SIZE + 8);
     const gy = Math.round(fy * TILE_SIZE + 6);
-    const px = Math.round(player.position.x * TILE_SIZE + 8);
-    const py = Math.round(player.position.y * TILE_SIZE + 6);
+    const px = Math.round(maskState.visualX * TILE_SIZE + 8);
+    const py = Math.round(maskState.visualY * TILE_SIZE + 6);
 
-    const distTiles = Math.hypot(player.position.x - fx, player.position.y - fy);
+    const distTiles = Math.hypot(maskState.visualX - fx, maskState.visualY - fy);
 
-    // 1. Destination Runic Circle on Ground at the FINAL COMMITTED STATE
+    // 1. Crisp square pixel footprint marker at COMMITTED FINAL STATE
     ctx.save();
-    const runePulse = Math.sin(now / 250) * 0.15 + 0.85;
-    ctx.translate(gx + 8, gy + 18);
-
-    // Outer rotating rune ring
-    ctx.save();
-    ctx.rotate((now / 1200) % (Math.PI * 2));
-    ctx.strokeStyle = `rgba(0, 229, 255, ${0.4 * runePulse})`;
+    ctx.strokeStyle = 'rgba(0, 229, 255, 0.65)';
     ctx.lineWidth = 1.5;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.arc(0, 0, 14, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(gx - 2, gy + 12, 20, 10);
+    ctx.fillStyle = '#ffd54f';
+    ctx.fillRect(gx + 6, gy + 16, 4, 4);
     ctx.restore();
 
-    // Inner glowing ring
-    ctx.strokeStyle = `rgba(255, 215, 64, ${0.7 * runePulse})`;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.arc(0, 0, 8, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Center rune diamond
-    ctx.fillStyle = `rgba(0, 229, 255, ${0.6 * runePulse})`;
-    ctx.fillRect(-2, -2, 4, 4);
-    ctx.restore();
-
-    // 2. Trajectory Flight Path Line from Animating Player to the Final State Ghost
+    // 2. Trajectory tether from visual position to committed final state ghost
     if (distTiles > 0.05) {
       ctx.save();
-      // Glowing path line
-      ctx.strokeStyle = 'rgba(0, 229, 255, 0.4)';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(px + 8, py + 12);
-      ctx.lineTo(gx + 8, gy + 12);
-      ctx.stroke();
-
-      // Sharp dashed laser vector with marching animation
       ctx.strokeStyle = '#00e5ff';
       ctx.lineWidth = 1.5;
       const dashOffset = (now / 35) % 8;
@@ -794,84 +832,73 @@ export class TileRenderer {
       ctx.lineTo(gx + 8, gy + 12);
       ctx.stroke();
 
-      // Traveling energy pulse dot along trajectory toward the ghost
+      // Traveling 3px pixel diamond pip
       const pulseT = (now / 600) % 1.0;
-      const pulseX = (px + 8) + (gx - px) * pulseT;
-      const pulseY = (py + 12) + (gy - py) * pulseT;
+      const pulseX = Math.round((px + 8) + (gx - px) * pulseT);
+      const pulseY = Math.round((py + 12) + (gy - py) * pulseT);
       ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(pulseX, pulseY, 3, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(pulseX - 1, pulseY - 1, 3, 3);
 
-      // Trajectory information badge at midpoint
       const midX = (px + gx) / 2 + 8;
       const midY = (py + gy) / 2 + 10;
       ctx.fillStyle = 'rgba(11, 14, 20, 0.88)';
-      ctx.fillRect(midX - 44, midY - 7, 88, 14);
+      ctx.fillRect(midX - 46, midY - 7, 92, 14);
       ctx.strokeStyle = '#00e5ff';
       ctx.lineWidth = 1;
       ctx.setLineDash([]);
-      ctx.strokeRect(midX - 44, midY - 7, 88, 14);
+      ctx.strokeRect(midX - 46, midY - 7, 92, 14);
 
       ctx.font = '5px "Press Start 2P"';
       ctx.fillStyle = '#00e5ff';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`Δ ${distTiles.toFixed(1)}t · Animate Later`, midX, midY);
+      ctx.fillText(
+        maskState.rubberBandDelta > 0.08
+          ? `Δ ${distTiles.toFixed(1)}t · Blend`
+          : `Δ ${distTiles.toFixed(1)}t · Final`,
+        midX,
+        midY
+      );
       ctx.restore();
     }
 
-    // 3. Render the Translucent Ethereal Ghost Sprite AT THE FINAL STATE
+    // 3. Render Translucent Ghost Avatar at FINAL STATE
     ctx.save();
     ctx.globalAlpha = 0.65;
-
-    // Celestial aura behind the ghost
-    const auraPulse = Math.sin(now / 300) * 0.15 + 0.35;
-    ctx.fillStyle = `rgba(0, 229, 255, ${auraPulse})`;
-    ctx.beginPath();
-    ctx.ellipse(gx + 8, gy + 10, 11, 13, 0, 0, Math.PI * 2);
-    ctx.fill();
-
     const ghostSprite = getPixelHumanSprite({
       classType: player.appearance?.classType || 'mage',
       skinTone: 0,
       hairStyle: 1,
       hairColor: 4,
-      outfitColor: 4, // Ethereal purple/cyan spectral garb
+      outfitColor: 4,
       dir: this.serverGhost.dir,
-      frame: 0, // Ghost stands at final state
+      frame: 0,
       isCasting: this.serverGhost.isCasting,
       isHit: false,
     });
     ctx.drawImage(ghostSprite, gx, gy);
 
-    // 4. Overhead Badge: 👻 GHOST: FINAL STATE (X, Y)
     ctx.font = '5px "Press Start 2P"';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#00e5ff';
-    ctx.fillText(`👻 GHOST: FINAL STATE (${fx}, ${fy})`, gx + 8, gy - 12);
+    ctx.fillText(`GHOST: FINAL (${fx.toFixed(0)}, ${fy.toFixed(0)})`, gx + 8, gy - 12);
 
     ctx.font = '4px "Press Start 2P"';
     ctx.fillStyle = distTiles > 0.05 ? '#ffd54f' : '#69f0ae';
-    ctx.fillText(distTiles > 0.05 ? 'COMMITTED DESTINATION' : '✓ COMMITTED & ARRIVED', gx + 8, gy - 5);
+    ctx.fillText(distTiles > 0.05 ? 'COMMITTED DESTINATION' : 'COMMITTED & ARRIVED', gx + 8, gy - 5);
 
-    // 5. If casting a spell, also render the spell's destination impact rune
     if (this.serverGhost.isCasting && this.serverGhost.castTargetX !== undefined && this.serverGhost.castTargetY !== undefined) {
-      const tx = Math.round(this.serverGhost.castTargetX * TILE_SIZE + 16);
-      const ty = Math.round(this.serverGhost.castTargetY * TILE_SIZE + 16);
-
+      const tx = Math.round(this.serverGhost.castTargetX * TILE_SIZE + 8);
+      const ty = Math.round(this.serverGhost.castTargetY * TILE_SIZE + 8);
       ctx.save();
       ctx.strokeStyle = '#ff5252';
       ctx.lineWidth = 1.5;
       ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.arc(tx, ty, 16, 0, Math.PI * 2);
-      ctx.stroke();
-
+      ctx.strokeRect(tx - 4, ty - 4, 24, 24);
       ctx.font = '5px "Press Start 2P"';
       ctx.fillStyle = '#ff5252';
       ctx.textAlign = 'center';
-      ctx.fillText('SPELL IMPACT TARGET', tx, ty - 18);
+      ctx.fillText('SPELL IMPACT', tx + 8, ty - 10);
       ctx.restore();
     }
 
@@ -882,30 +909,38 @@ export class TileRenderer {
     const ctx = this.ctx;
     if (!ent.position) return;
 
-    let screenX = Math.round(ent.position.x * TILE_SIZE + 8);
-    let screenY = Math.round(ent.position.y * TILE_SIZE + 6);
-    const isFocused = ent.id === focusedPlayerId;
-    const deathStartedAt = this.deathEffects.get(ent.id);
+    const maskState = this.latencyMasks.getEntityVisualMaskState(ent);
     const isDead = !!ent.health && ent.health.current <= 0;
-    const deathProgress = deathStartedAt === undefined ? 0 : Math.min(1, (now - deathStartedAt) / 1800);
-    const hitStartedAt = this.hitEffects.get(ent.id);
-    const hitProgress = hitStartedAt === undefined ? 1 : Math.min(1, (now - hitStartedAt) / 360);
-    if (hitProgress >= 1) this.hitEffects.delete(ent.id);
-    if (!isDead && hitProgress < 1) {
-      screenX += Math.round(Math.sin(hitProgress * Math.PI * 8) * (1 - hitProgress) * 4);
-      screenY -= Math.round((1 - hitProgress) * 2);
+
+    let worldX = maskState.visualX;
+    let worldY = maskState.visualY;
+    let ragdollZOffset = 0;
+    let ragdollRot = 0;
+
+    if (maskState.ragdoll) {
+      worldX = maskState.ragdoll.x;
+      worldY = maskState.ragdoll.y;
+      ragdollZOffset = Math.round(maskState.ragdoll.z * 14);
+      ragdollRot = maskState.ragdoll.rotation;
     }
-    const windup = this.windupEffects.get(ent.id);
-    const windupProgress = windup ? Math.min(1, (now - windup.startedAt) / windup.durationMs) : 1;
-    if (windupProgress >= 1) this.windupEffects.delete(ent.id);
+
+    let screenX = Math.round(worldX * TILE_SIZE + 8) + maskState.hitstopJitterX;
+    let screenY = Math.round(worldY * TILE_SIZE + 6) - ragdollZOffset;
+    const isFocused = ent.id === focusedPlayerId;
+
+    const hitStartedAt = this.hitEffects.get(ent.id);
+    const hitProgress = hitStartedAt === undefined ? 1 : Math.min(1, (now - hitStartedAt) / 260);
+    if (hitProgress >= 1) this.hitEffects.delete(ent.id);
+    const isHitFlash = !isDead && hitProgress < 0.45;
+
     const attack = this.attackEffects.get(ent.id);
     const attackProgress = attack ? Math.min(1, (now - attack.startedAt) / attack.durationMs) : 1;
     if (attackProgress >= 1) this.attackEffects.delete(ent.id);
-    const deathScale = isDead ? Math.max(0.14, 1 - deathProgress * 0.86) : 1;
-    const deathAlpha = isDead ? Math.max(0.22, 1 - deathProgress * 0.78) : 1;
 
-    // Determine animation frame & stances
-    const walkFrame = ent.position.moving ? Math.floor((now / 160) % 4) : 0;
+    // Determine animation frame & practical pose
+    const walkFrame = (ent.position.moving && !maskState.hitstopFrozen && !maskState.poseOverride)
+      ? Math.floor((this.latencyMasks.getSimTimeMs() / 160) % 4)
+      : 0;
     const isCasting = !!ent.spellbook?.activeCast;
     const isGathering = !!ent.activeGather;
 
@@ -918,19 +953,27 @@ export class TileRenderer {
       gatherTool = ent.activeGather.nodeType === 'iron_ore' ? 'pickaxe' : ent.activeGather.nodeType === 'oak_wood' ? 'axe' : 'crystal_staff';
     }
 
-    // Sprite drawing
-    ctx.save();
-    ctx.globalAlpha = deathAlpha;
-    if (isDead) {
-      ctx.translate(screenX + 8, screenY + 16);
-      ctx.scale(1 + deathProgress * 0.2, deathScale);
-      ctx.translate(-(screenX + 8), -(screenY + 16));
+    let pose: SpritePose = maskState.poseOverride || 'idle';
+    if (attack && attackProgress < 1 && !isDead) {
+      pose = attackProgress < 0.28 ? 'windup' : attackProgress < 0.72 ? 'strike' : 'idle';
     }
+
+    // Sprite drawing (with knockback ragdoll rotation when fallen)
+    ctx.save();
+    if (maskState.ragdoll) {
+      // Ground shadow under airborne/collapsed body
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+      ctx.fillRect(screenX + 2, Math.round(worldY * TILE_SIZE + 22), 14, 4);
+
+      ctx.translate(screenX + 8, screenY + 14);
+      ctx.rotate(ragdollRot);
+      ctx.translate(-(screenX + 8), -(screenY + 14));
+    }
+
     if (ent.combat?.isEnemy) {
-      const enemySprite = getEnemySprite(ent.combat.enemyType || 'dummy', false);
+      const enemySprite = getEnemySprite(ent.combat.enemyType || 'dummy', isHitFlash, pose);
       ctx.drawImage(enemySprite, screenX, screenY);
     } else {
-      // Pixel Human Character
       const humanSprite = getPixelHumanSprite({
         classType: ent.appearance?.classType || 'mage',
         skinTone: ent.appearance?.skinTone ?? 1,
@@ -940,52 +983,22 @@ export class TileRenderer {
         dir: ent.position.dir,
         frame: walkFrame,
         isCasting,
-        isHit: hitProgress < 1,
+        isHit: isHitFlash,
         isGathering,
         gatherTool,
         gatherStrikePhase,
+        pose,
       });
       ctx.drawImage(humanSprite, screenX, screenY);
     }
-    if (hitProgress < 1 && !isDead) {
-      ctx.globalAlpha = Math.max(0, 0.75 * (1 - hitProgress));
-      ctx.fillStyle = '#ff5252';
-      ctx.fillRect(screenX, screenY, 16, 24);
-    }
     ctx.restore();
 
-    if (windup && windupProgress < 1) {
-      ctx.save();
-      const pulse = 0.5 + Math.sin(now / 70) * 0.5;
-      const centerX = screenX + 8;
-      const centerY = screenY + 13;
-      ctx.globalAlpha = (1 - windupProgress * 0.65) * 0.9;
-      ctx.strokeStyle = windup.color;
-      ctx.lineWidth = 1.5;
-      for (let ring = 0; ring < 3; ring++) {
-        const phase = (windupProgress + ring / 3) % 1;
-        ctx.globalAlpha = (1 - phase) * (0.45 + pulse * 0.4);
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, 8 + phase * 25, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = (1 - windupProgress * 0.5) * (0.4 + pulse * 0.5);
-      ctx.fillStyle = windup.color;
-      ctx.beginPath();
-      ctx.arc(centerX, centerY, 3 + pulse * 3, 0, Math.PI * 2);
-      ctx.fill();
-      for (let ray = 0; ray < 8; ray++) {
-        const angle = (Math.PI * 2 * ray) / 8 + now / 450;
-        const inner = 11 + pulse * 3;
-        const outer = 16 + windupProgress * 16;
-        ctx.beginPath();
-        ctx.moveTo(centerX + Math.cos(angle) * inner, centerY + Math.sin(angle) * inner);
-        ctx.lineTo(centerX + Math.cos(angle) * outer, centerY + Math.sin(angle) * outer);
-        ctx.stroke();
-      }
-      ctx.restore();
+    // Anticipation wind-up weapon-tip flecks (no concentric rings)
+    if (this.latencyMasks.hasActiveWindup(ent.id) && !isDead) {
+      this.latencyMasks.renderWindupFocusFlecks(ctx, ent, screenX, screenY);
     }
 
+    // Melee Attack Slash with stepped pixel smear & impact sparks (no neon circles)
     if (attack && attackProgress < 1 && !isDead) {
       const progress = attackProgress;
       const swing = progress < 0.28
@@ -997,15 +1010,20 @@ export class TileRenderer {
       const centerX = screenX + 8;
       const centerY = screenY + 13;
       const classType = ent.appearance?.classType ?? 'knight';
-      const weaponColor = classType === 'mage' ? '#80deea' : classType === 'artisan' ? '#ffca28' : '#eceff1';
 
       ctx.save();
       ctx.globalAlpha = progress < 0.68 ? 0.95 : Math.max(0, 0.95 * (1 - (progress - 0.68) / 0.32));
-      ctx.strokeStyle = progress >= 0.28 && progress < 0.72 ? 'rgba(255, 255, 255, 0.8)' : weaponColor;
-      ctx.lineWidth = progress >= 0.28 && progress < 0.72 ? 3 : 1.5;
-      ctx.beginPath();
-      ctx.arc(centerX, centerY, 20, angle - 0.8, angle + 0.8);
-      ctx.stroke();
+
+      // Stepped pixel crescent slash marks during active downswing
+      if (progress >= 0.28 && progress < 0.72) {
+        for (let s = -3; s <= 3; s++) {
+          const sa = angle + s * 0.22;
+          const sx = Math.round(centerX + Math.cos(sa) * 18);
+          const sy = Math.round(centerY + Math.sin(sa) * 18);
+          ctx.fillStyle = Math.abs(s) <= 1 ? '#ffffff' : '#b0bec5';
+          ctx.fillRect(sx - 1, sy - 1, 3, 3);
+        }
+      }
 
       ctx.translate(centerX, centerY);
       ctx.rotate(angle);
@@ -1015,9 +1033,7 @@ export class TileRenderer {
         ctx.fillStyle = '#4a148c';
         ctx.fillRect(7, -2, 15, 4);
         ctx.fillStyle = '#00e5ff';
-        ctx.beginPath();
-        ctx.arc(23, 0, 3, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillRect(21, -2, 4, 4);
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(22, -1, 2, 2);
       } else if (classType === 'artisan') {
@@ -1034,19 +1050,11 @@ export class TileRenderer {
         ctx.fillStyle = '#ffd54f';
         ctx.fillRect(7, -4, 2, 8);
       }
-
-      if (progress >= 0.35 && progress <= 0.62) {
-        ctx.globalAlpha = 1 - Math.abs(progress - 0.485) / 0.135;
-        ctx.fillStyle = '#fff59d';
-        ctx.beginPath();
-        ctx.arc(24, 0, 4 + Math.sin(now / 20) * 2, 0, Math.PI * 2);
-        ctx.fill();
-      }
       ctx.restore();
     }
 
     // Name and Title Tag
-    const name = isDead ? 'CORPSE' : ent.appearance?.name || (ent.combat?.enemyType ? ent.combat.enemyType.toUpperCase() : `Entity #${ent.id}`);
+    const name = isDead ? 'FALLEN' : ent.appearance?.name || (ent.combat?.enemyType ? ent.combat.enemyType.toUpperCase() : `Entity #${ent.id}`);
     ctx.font = isFocused ? '6px "Press Start 2P"' : '5px "Press Start 2P"';
     ctx.textAlign = 'center';
     ctx.fillStyle = isFocused ? '#ffeb3b' : ent.combat?.isEnemy ? '#ff5252' : '#e0e0e0';
@@ -1083,27 +1091,22 @@ export class TileRenderer {
     }
   }
 
-  private renderGatheringActions(entities: Entity[], resourceNodes: ResourceNode[], now: number) {
+  private renderGatheringActions(entities: Entity[], now: number) {
     const ctx = this.ctx;
 
     for (const ent of entities) {
       if (!ent.activeGather || !ent.position) continue;
       const gather = ent.activeGather;
       const progress = Math.min(1, Math.max(0, (now - gather.startedAt) / gather.durationMs));
-      const cycle = (progress * 3) % 1.0; // 3 distinct energetic strikes per gather action
+      const cycle = (progress * 3) % 1.0;
 
       const charX = Math.round(ent.position.x * TILE_SIZE + 16);
       const charY = Math.round(ent.position.y * TILE_SIZE + 16);
       const targetX = Math.round(gather.targetX * TILE_SIZE + 16);
       const targetY = Math.round(gather.targetY * TILE_SIZE + 16);
 
-      // Angle toward the resource node
       const baseAngle = Math.atan2(targetY - charY, targetX - charX);
 
-      // Swing rotation arc calculation:
-      // cycle < 0.35: Windup (tool lifted high behind shoulder: -50 deg)
-      // 0.35 <= cycle < 0.70: Power downswing arc (+80 deg forward)
-      // cycle >= 0.70: Impact & recoil
       let swingOffset = -Math.PI / 4;
       if (cycle < 0.35) {
         swingOffset = -Math.PI / 3 + (cycle / 0.35) * (Math.PI / 10);
@@ -1116,7 +1119,6 @@ export class TileRenderer {
 
       const toolAngle = baseAngle + swingOffset;
 
-      // Draw Tool at character hand
       ctx.save();
       const handDist = 7;
       const handX = charX + Math.cos(baseAngle) * handDist;
@@ -1125,73 +1127,51 @@ export class TileRenderer {
       ctx.rotate(toolAngle);
 
       if (gather.nodeType === 'iron_ore') {
-        // --- Steel Mining Pickaxe ---
-        // Wooden Shaft
         ctx.fillStyle = '#8d6e63';
         ctx.fillRect(-2, -15, 3, 17);
         ctx.fillStyle = '#5d4037';
         ctx.fillRect(-2, -15, 1, 17);
-
-        // Steel Pick Head (curved double point)
         ctx.fillStyle = '#cfd8dc';
         ctx.fillRect(-8, -17, 16, 3);
         ctx.fillStyle = '#90a4ae';
         ctx.fillRect(-6, -18, 12, 2);
-        // Sharp points
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(-8, -15, 2, 2);
         ctx.fillRect(6, -15, 2, 2);
 
-        // Motion trail during power swing
         if (cycle >= 0.35 && cycle < 0.70) {
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(0, 0, 19, -Math.PI / 3, Math.PI / 3);
-          ctx.stroke();
+          // Stepped pixel swing smear
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+          ctx.fillRect(-10, -20, 4, 2);
+          ctx.fillRect(-5, -22, 6, 2);
         }
       } else if (gather.nodeType === 'oak_wood') {
-        // --- Lumberjack Greataxe ---
-        // Sturdy Ash Haft
         ctx.fillStyle = '#5d4037';
         ctx.fillRect(-2, -16, 3, 18);
-
-        // Heavy Crescent Axe Head
         ctx.fillStyle = '#78909c';
         ctx.fillRect(-1, -17, 8, 6);
         ctx.fillStyle = '#cfd8dc';
         ctx.fillRect(5, -18, 3, 8);
-        ctx.fillStyle = '#ffffff'; // Gleaming cutting edge
+        ctx.fillStyle = '#ffffff';
         ctx.fillRect(8, -17, 1, 6);
 
-        // Motion trail during swing
         if (cycle >= 0.35 && cycle < 0.70) {
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-          ctx.lineWidth = 3;
-          ctx.beginPath();
-          ctx.arc(0, 0, 19, -Math.PI / 3, Math.PI / 3);
-          ctx.stroke();
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+          ctx.fillRect(6, -21, 5, 2);
+          ctx.fillRect(10, -18, 3, 3);
         }
       } else {
-        // --- Arcane Moonstone Siphon Staff ---
+        // Moonstone extraction staff with pixel diamond tip (no smooth arc)
         ctx.fillStyle = '#4a148c';
         ctx.fillRect(-1, -18, 3, 20);
-
-        // Glowing Moon Crystal Tip
-        const crystalPulse = Math.sin(now / 100) * 0.2 + 0.8;
-        ctx.fillStyle = `rgba(0, 229, 255, ${crystalPulse})`;
-        ctx.beginPath();
-        ctx.arc(0, -19, 5, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillStyle = '#00e5ff';
+        ctx.fillRect(-2, -22, 5, 5);
         ctx.fillStyle = '#e1f5fe';
-        ctx.beginPath();
-        ctx.arc(0, -19, 2, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillRect(-1, -21, 3, 3);
 
-        // Channelling beam from staff to crystal
         ctx.restore();
         ctx.save();
-        ctx.strokeStyle = `rgba(0, 229, 255, ${crystalPulse * 0.8})`;
+        ctx.strokeStyle = 'rgba(128, 216, 255, 0.85)';
         ctx.lineWidth = 2;
         ctx.setLineDash([4, 4]);
         ctx.lineDashOffset = -(now / 20) % 8;
@@ -1199,51 +1179,33 @@ export class TileRenderer {
         ctx.moveTo(handX, handY);
         ctx.lineTo(targetX, targetY);
         ctx.stroke();
-        ctx.restore();
-        ctx.save();
       }
-
       ctx.restore();
 
-      // Impact Sparks at contact point
-      if (cycle >= 0.65 && cycle <= 0.78) {
-        ctx.save();
-        ctx.fillStyle = gather.nodeType === 'iron_ore' ? '#ffd54f' : gather.nodeType === 'oak_wood' ? '#d7ccc8' : '#00e5ff';
-        ctx.beginPath();
-        ctx.arc(targetX + (Math.random() * 8 - 4), targetY + (Math.random() * 8 - 4), 3, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // --- Arcade Gathering Progress Bar directly above Resource Node ---
+      // Arcade Gathering Progress Bar directly above Resource Node
       ctx.save();
       const barW = 56;
       const barH = 11;
       const barX = targetX - barW / 2;
       const barY = targetY - 26;
 
-      // Dark translucent backing plate with drop shadow
       ctx.fillStyle = 'rgba(11, 14, 20, 0.95)';
       ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
 
-      // Border matching resource theme
       const themeColor = gather.nodeType === 'iron_ore' ? '#ff9800' : gather.nodeType === 'oak_wood' ? '#66bb6a' : '#00e5ff';
       ctx.strokeStyle = themeColor;
       ctx.lineWidth = 1;
       ctx.strokeRect(barX - 1, barY - 1, barW + 2, barH + 2);
 
-      // Progress Fill
       const fillW = Math.max(0, Math.round(barW * progress));
       ctx.fillStyle = themeColor;
       ctx.fillRect(barX, barY, fillW, barH);
 
-      // Diagonal striping inside progress bar
       ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
       for (let s = 0; s < fillW; s += 6) {
         ctx.fillRect(barX + s, barY, 3, barH);
       }
 
-      // Percentage & Seconds text
       ctx.font = '5px "Press Start 2P"';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -1253,8 +1215,7 @@ export class TileRenderer {
       ctx.fillStyle = '#ffffff';
       ctx.fillText(`${pct}%`, targetX, barY + barH / 2);
 
-      // Overhead action tag (e.g. ⛏️ MINING)
-      const actionTag = gather.nodeType === 'iron_ore' ? '⛏️ MINING' : gather.nodeType === 'oak_wood' ? '🪓 CHOPPING' : '💎 EXTRACTING';
+      const actionTag = gather.nodeType === 'iron_ore' ? 'MINING' : gather.nodeType === 'oak_wood' ? 'CHOPPING' : 'EXTRACTING';
       const remMs = Math.max(0, gather.durationMs - (now - gather.startedAt));
       const remSec = (remMs / 1000).toFixed(1);
 
@@ -1269,60 +1230,75 @@ export class TileRenderer {
   private renderSpellProjectiles(now: number) {
     const ctx = this.ctx;
     for (const fx of this.activeSpellFx) {
-      if (fx.spellId === 'blink') {
-        const progress = Math.min(1, fx.elapsedMs / fx.durationMs);
-        const px = fx.targetX * TILE_SIZE + 16;
-        const py = fx.targetY * TILE_SIZE + 16;
-        const pulse = 0.5 + Math.sin(now / 45) * 0.5;
+      const progress = Math.min(1, fx.elapsedMs / fx.durationMs);
+
+      if (fx.spellId === 'fireball') {
+        const px = Math.round(fx.currentX * TILE_SIZE + 16);
+        const py = Math.round(fx.currentY * TILE_SIZE + 14);
         ctx.save();
-        ctx.globalAlpha = 1 - progress * 0.55;
-        ctx.fillStyle = 'rgba(179, 136, 255, 0.24)';
-        ctx.beginPath();
-        ctx.arc(px, py, 7 + pulse * 8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = fx.color;
-        ctx.lineWidth = 2;
-        for (let ring = 0; ring < 3; ring++) {
-          ctx.globalAlpha = (1 - progress) * (1 - ring * 0.2);
-          ctx.beginPath();
-          ctx.arc(px, py, 8 + ((progress * 24 + ring * 10) % 28), 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        ctx.globalAlpha = 1 - progress * 0.55;
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(px, py, 2 + pulse * 3, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillStyle = '#bf360c';
+        ctx.fillRect(px - 5, py - 5, 10, 10);
+        ctx.fillStyle = '#ff6d00';
+        ctx.fillRect(px - 4, py - 4, 8, 8);
+        ctx.fillStyle = '#fff59d';
+        ctx.fillRect(px - 2, py - 2, 4, 4);
         ctx.restore();
-        continue;
+      } else if (fx.spellId === 'meteor') {
+        // Falling blazing stone boulder + shrinking ground impact shadow
+        const tx = Math.round(fx.targetX * TILE_SIZE + 16);
+        const ty = Math.round(fx.targetY * TILE_SIZE + 16);
+        const dropHeight = Math.round((1 - progress) * 140);
+        const rockY = ty - dropHeight;
+
+        ctx.save();
+        // Ground target shadow grows darker/tighter as boulder nears impact
+        const shadowW = Math.round(6 + progress * 14);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+        ctx.fillRect(tx - shadowW / 2, ty - 2, shadowW, 5);
+        ctx.strokeStyle = '#ff5252';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(tx - 12, ty - 8, 24, 14);
+
+        // Pixelated falling meteor boulder
+        ctx.fillStyle = '#4e342e';
+        ctx.fillRect(tx - 8, rockY - 8, 16, 16);
+        ctx.fillStyle = '#ff5722';
+        ctx.fillRect(tx - 6, rockY - 6, 12, 12);
+        ctx.fillStyle = '#ffeb3b';
+        ctx.fillRect(tx - 3, rockY - 3, 6, 6);
+        ctx.restore();
+      } else if (fx.spellId === 'frostnova') {
+        // Outward shooting pixel ice splinters (no plain arc ball)
+        const cx = fx.targetX * TILE_SIZE + 16;
+        const cy = fx.targetY * TILE_SIZE + 16;
+        const radiusPx = progress * fx.radius * TILE_SIZE;
+        ctx.save();
+        for (let i = 0; i < 12; i++) {
+          const a = (Math.PI * 2 * i) / 12 + progress * 0.6;
+          const sx = Math.round(cx + Math.cos(a) * radiusPx);
+          const sy = Math.round(cy + Math.sin(a) * radiusPx);
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.rotate(a);
+          ctx.fillStyle = i % 2 === 0 ? '#00e5ff' : '#e1f5fe';
+          ctx.fillRect(-3, -1, 6, 3);
+          ctx.restore();
+        }
+        ctx.restore();
+      } else if (fx.spellId === 'restoration') {
+        // Rising pixel lantern motes around healer (no arc ball)
+        const cx = Math.round(fx.targetX * TILE_SIZE + 16);
+        const cy = Math.round(fx.targetY * TILE_SIZE + 20);
+        ctx.save();
+        for (let i = 0; i < 6; i++) {
+          const offsetX = Math.round(Math.sin(now / 160 + i * 1.1) * 10);
+          const offsetY = Math.round(((progress * 26 + i * 5) % 24));
+          ctx.fillStyle = i % 2 === 0 ? '#69f0ae' : '#fff9c4';
+          ctx.fillRect(cx + offsetX, cy - offsetY, 3, 3);
+        }
+        ctx.restore();
       }
-
-      const px = fx.currentX * TILE_SIZE + 16;
-      const py = fx.currentY * TILE_SIZE + 16;
-
-      ctx.fillStyle = fx.color;
-      ctx.beginPath();
-      ctx.arc(px, py, fx.spellId === 'meteor' ? 10 : 6, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Outer glow
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1;
-      ctx.stroke();
     }
-  }
-
-  private renderParticles() {
-    const ctx = this.ctx;
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      const p = this.particles[i];
-      if (p.active) {
-        ctx.fillStyle = p.color;
-        ctx.globalAlpha = p.alpha;
-        ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
-      }
-    }
-    ctx.globalAlpha = 1.0;
   }
 
   private renderFloatingText() {
@@ -1336,7 +1312,7 @@ export class TileRenderer {
       ctx.scale(ft.scale, ft.scale);
       ctx.globalAlpha = ft.alpha;
       ctx.fillStyle = '#000000';
-      ctx.fillText(ft.text, 1, 1); // Drop shadow
+      ctx.fillText(ft.text, 1, 1);
       ctx.fillStyle = ft.color;
       ctx.fillText(ft.text, 0, 0);
       ctx.restore();
@@ -1344,9 +1320,6 @@ export class TileRenderer {
     ctx.globalAlpha = 1.0;
   }
 
-  /**
-   * Translates client pointer coordinates (e.g. mouse click) into tile grid coordinates
-   */
   public screenToWorldTile(clientX: number, clientY: number): { x: number; y: number } {
     const rect = this.canvas.getBoundingClientRect();
     const rawX = clientX - rect.left;
@@ -1355,9 +1328,6 @@ export class TileRenderer {
     const w = this.canvas.width;
     const h = this.canvas.height;
 
-    // Invert camera transforms:
-    // Screen = (World - Camera) * zoom + Center
-    // World = (Screen - Center) / zoom + Camera
     const worldX = (rawX - w / 2) / this.zoom + this.cameraX;
     const worldY = (rawY - h / 2) / this.zoom + this.cameraY;
 

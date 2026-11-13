@@ -224,6 +224,43 @@ class RetroSoundEngine {
       osc.stop(now + idx * 0.08 + 0.2);
     });
   }
+
+  public playLootPickup() {
+    this.init();
+    if (!this.ctx || !this.masterGain || this.isMuted) return;
+    const now = this.ctx.currentTime;
+    [880, 1318.5].forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.055);
+      gain.gain.setValueAtTime(0.14, now + idx * 0.055);
+      gain.gain.exponentialRampToValueAtTime(0.008, now + idx * 0.055 + 0.11);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now + idx * 0.055);
+      osc.stop(now + idx * 0.055 + 0.12);
+    });
+  }
+
+  public playCooldownBlocked() {
+    this.init();
+    if (!this.ctx || !this.masterGain || this.isMuted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.09);
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.008, now + 0.09);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
 }
 
 export const retroSound = new RetroSoundEngine();
+

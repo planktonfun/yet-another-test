@@ -8,7 +8,7 @@ import { RECIPE_LIST, type CraftingRecipe } from '../shared/domain/recipes.ts';
 import { ITEMS } from '../shared/domain/items.ts';
 import { type CraftJob, type InventorySlot } from '../shared/ecs/types.ts';
 import { projectCraftingProgress } from '../shared/ecs/projector.ts';
-import { Flame, Anvil, Clock, X, CheckCircle } from 'lucide-react';
+import { Flame, Anvil, Hammer, X } from 'lucide-react';
 
 interface GrandForgeModalProps {
   inventorySlots: InventorySlot[];
@@ -38,14 +38,15 @@ export const GrandForgeModal: React.FC<GrandForgeModalProps> = ({
   });
 
   const activeProgress = projectCraftingProgress(activeJob, now);
+  const strikePhase = Math.floor(now / 180) % 2 === 0;
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 select-none">
-      <div className="w-full max-w-2xl bg-[#121620] border-2 border-amber-600/60 rounded-xl shadow-[0_0_50px_rgba(217,119,6,0.25)] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 bg-black/65 flex items-center justify-center z-50 p-4 select-none">
+      <div className="w-full max-w-2xl bg-[#121620] border-2 border-amber-600/70 rounded-xl shadow-[0_12px_40px_rgba(0,0,0,0.85)] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="p-3 bg-gradient-to-r from-amber-950/60 to-slate-900 border-b border-amber-800/40 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Flame className="w-5 h-5 text-amber-400 animate-pulse" />
+            <Flame className="w-5 h-5 text-amber-400" />
             <span className="font-pixel text-xs text-amber-300">THE GRAND FORGE & WORKBENCH</span>
           </div>
           <button
@@ -56,26 +57,45 @@ export const GrandForgeModal: React.FC<GrandForgeModalProps> = ({
           </button>
         </div>
 
-        {/* Active Craft Job Banner */}
+        {/* Active Forge Anvil Strike & Quench Progress */}
         {activeJob && !activeProgress.isComplete && (
-          <div className="p-3 bg-amber-950/40 border-b border-amber-900/60 flex flex-col gap-1.5 font-mono">
+          <div className="p-3 bg-amber-950/40 border-b border-amber-900/60 flex flex-col gap-2 font-mono">
             <div className="flex justify-between items-center text-xs">
-              <span className="text-amber-300 font-pixel text-[10px] flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-amber-400 animate-spin" />
-                ACTIVE FORGE JOB: {activeJob.recipeId.toUpperCase()} ({activeJob.batchSize}x)
+              <span className="text-amber-300 font-pixel text-[10px] flex items-center gap-2">
+                <span className="inline-flex items-center justify-center w-6 h-6 bg-slate-900 border border-amber-600/60 rounded">
+                  <Hammer
+                    className={`w-3.5 h-3.5 text-amber-300 transition-transform duration-100 ${
+                      strikePhase ? '-rotate-45 -translate-y-0.5' : 'rotate-12 translate-y-0.5'
+                    }`}
+                  />
+                </span>
+                <span>FORGING: {activeJob.recipeId.toUpperCase()} ({activeJob.batchSize}x)</span>
               </span>
               <span className="text-amber-200 tabular-nums">
-                {activeProgress.completedUnits} / {activeJob.batchSize} completed ({Math.round(activeProgress.progressRatio * 100)}%)
+                {activeProgress.completedUnits} / {activeJob.batchSize} forged ({Math.round(activeProgress.progressRatio * 100)}%)
               </span>
             </div>
-            <div className="w-full h-2.5 bg-black/70 rounded-full overflow-hidden border border-amber-700/40">
-              <div
-                className="h-full bg-gradient-to-r from-amber-600 via-yellow-400 to-amber-300 transition-all duration-100"
-                style={{ width: `${activeProgress.progressRatio * 100}%` }}
-              />
+            <div className="w-full h-3 bg-black/80 rounded border border-amber-700/50 p-0.5 flex items-center gap-0.5">
+              {Array.from({ length: 16 }).map((_, seg) => {
+                const threshold = (seg + 1) / 16;
+                const filled = activeProgress.progressRatio >= threshold - 0.03;
+                return (
+                  <div
+                    key={seg}
+                    className={`flex-1 h-full transition-colors duration-75 ${
+                      filled
+                        ? seg > 11
+                          ? 'bg-emerald-400'
+                          : 'bg-amber-400'
+                        : 'bg-slate-800/80'
+                    }`}
+                  />
+                );
+              })}
             </div>
-            <div className="text-[10px] text-amber-400/80">
-              Zero server timers · Computed on-demand via elapsed timestamps
+            <div className="text-[10px] text-amber-400/80 flex justify-between">
+              <span>Anvil strike & quench masks server craft commit</span>
+              <span className="tabular-nums text-slate-400">{strikePhase ? 'HEATING INGOTS' : 'HAMMER STRIKE'}</span>
             </div>
           </div>
         )}

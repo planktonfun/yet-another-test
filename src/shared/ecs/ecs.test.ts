@@ -638,3 +638,165 @@ test('Resource Gathering: Enforces strict proximity range and forbids gathering 
   assert.ok(adjacentResult.event, 'Should emit gather_committed event');
   assert.equal(adjacentResult.event?.type, 'gather_committed');
 });
+
+test('LatencyMasks: Scales windup/startup/hitstop with pingMs and advances cleanly under slow-mo', async () => {
+  const {
+    LatencyMaskController,
+    getWindupDurationMs,
+    getStartupDurationMs,
+    getHitstopDurationMs,
+    getLootRollDurationMs,
+  } = await import('../../client/canvas/latencyMasks.ts');
+
+  assert.ok(getWindupDurationMs(0, 300) > getWindupDurationMs(0, 20));
+  assert.ok(getStartupDurationMs(300) > getStartupDurationMs(20));
+  assert.ok(getHitstopDurationMs(300, false) > getHitstopDurationMs(20, false));
+  assert.ok(getLootRollDurationMs(300) > getLootRollDurationMs(20));
+
+  const masks = new LatencyMaskController();
+  const ent: Entity = {
+    id: 1,
+    mask: COMPONENT_MASK.POSITION | COMPONENT_MASK.HEALTH,
+    position: { x: 10, y: 10, targetX: 12, targetY: 10, speed: 4, moving: true, dir: 'right' },
+    health: { current: 100, max: 100 },
+  };
+
+  masks.update(0.016, 1.0, 120, [ent]);
+  // Move logical position 2 tiles away (simulating server reconciliation) -> visual position blends smoothly
+  ent.position!.x = 12;
+  masks.update(0.05, 0.5, 300, [ent]);
+  const midMask = masks.getEntityVisualMaskState(ent);
+  assert.ok(midMask.visualX > 10 && midMask.visualX < 12, 'Visual position should rubber-band smoothly instead of snapping');
+  assert.ok(midMask.rubberBandDelta > 0.1, 'Rubber-band delta should be measurable during blend');
+
+  // Hitstop freezes visual position briefly
+  masks.triggerHitstop(1, 120, true);
+  const frozenX = masks.getEntityVisualMaskState(ent).visualX;
+  masks.update(0.016, 1.0, 120, [ent]);
+  assert.equal(masks.getEntityVisualMaskState(ent).hitstopFrozen, true);
+  assert.equal(masks.getEntityVisualMaskState(ent).visualX, frozenX);
+
+  // Ragdoll launch & respawn clear
+  masks.triggerRagdoll(1, 12, 10, 10, 10, 'sword');
+  masks.update(0.2, 1.0, 120, [ent]);
+  const ragState = masks.getEntityVisualMaskState(ent);
+  assert.equal(ragState.poseOverride, 'ragdoll');
+  assert.ok((ragState.ragdoll?.rotation ?? 0) > 0);
+  masks.clearRagdoll(1, 15, 12);
+  assert.equal(masks.getEntityVisualMaskState(ent).ragdoll, undefined);
+});
+
+test('Client SpellValidation: Rejects spell casts during global, individual, and active-cast cooldowns before server ack', async () => {
+  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
+  const { validateSpellCommand, computeProjectedSpellState } = await import('../../client/netcode/spellValidation.ts');
+
+  const server = new StatelessServerEngine();
+  const player = server.initialEntities[0];
+  const t0 = 1_000_000;
+  player.mana!.lastRegenTimestamp = t0;
+
+  // 1. Instant spell (`blink`, 0ms cast) triggers global cooldown (500ms) and Blink's own cooldown (5000ms)
+  const pending: import('../protocol/schema.ts').ClientCommand[] = [];
+  const blinkCmd: import('../protocol/schema.ts').ClientCommand = {
+    type: 'cast_spell',
+    entityId: player.id,
+    spellId: 'blink',
+    targetX: 16,
+    targetY: 12,
+    clientTimestamp: t0,
+  };
+  assert.equal(validateSpellCommand(player, blinkCmd, pending, t0).canCast, true);
+  pending.push(blinkCmd);
+
+  // Server hasn't acknowledged Blink yet, yet immediate cast within 500ms global cooldown is rejected
+  const globalBlocked = validateSpellCommand(
+    player,
+    { type: 'cast_spell', entityId: player.id, spellId: 'frostnova', targetX: 16, targetY: 12, clientTimestamp: t0 + 150 },
+    pending,
+    t0 + 150
+  );
+  assert.equal(globalBlocked.canCast, false);
+  assert.match(globalBlocked.reason || '', /global cooldown/i);
+
+  // 2. After 500ms global cooldown (at t0 + 600ms), recasting Blink is still blocked by its 5000ms cooldown
+  const blinkCdBlocked = validateSpellCommand(
+    player,
+    { type: 'cast_spell', entityId: player.id, spellId: 'blink', targetX: 16, targetY: 12, clientTimestamp: t0 + 600 },
+    pending,
+    t0 + 600
+  );
+  assert.equal(blinkCdBlocked.canCast, false);
+  assert.match(blinkCdBlocked.reason || '', /cooldown/i);
+
+  // 3. Fireball (1200ms cast time) is allowed at t0 + 600ms, then blocks another spell while actively channeling
+  const fireballCmd: import('../protocol/schema.ts').ClientCommand = {
+    type: 'cast_spell',
+    entityId: player.id,
+    spellId: 'fireball',
+    targetX: 19,
+    targetY: 10,
+    clientTimestamp: t0 + 600,
+  };
+  assert.equal(validateSpellCommand(player, fireballCmd, pending, t0 + 600).canCast, true);
+  pending.push(fireballCmd);
+
+  const activeCastBlocked = validateSpellCommand(
+    player,
+    { type: 'cast_spell', entityId: player.id, spellId: 'frostnova', targetX: 16, targetY: 12, clientTimestamp: t0 + 1200 },
+    pending,
+    t0 + 1200
+  );
+  assert.equal(activeCastBlocked.canCast, false);
+  assert.match(activeCastBlocked.reason || '', /already casting/i);
+
+  // Queuing a move cancels the projected active cast
+  pending.push({ type: 'move', entityId: player.id, targetX: 16, targetY: 12, clientTimestamp: t0 + 900 });
+  assert.equal(computeProjectedSpellState(player, pending, t0 + 950).spellbook.activeCast, null);
+});
+
+test('LatencyMasks HoverLoot: Pops into air, hovers, magnetically tracks moving player, and invokes onLootCollected', async () => {
+  const { LatencyMaskController } = await import('../../client/canvas/latencyMasks.ts');
+  const masks = new LatencyMaskController();
+  const player: Entity = {
+    id: 1,
+    mask: COMPONENT_MASK.POSITION,
+    position: { x: 15, y: 12, targetX: 15, targetY: 12, speed: 4, moving: false, dir: 'down' },
+  };
+
+  const collectedLoots: Array<{ itemId: string; x: number; y: number }> = [];
+  masks.onLootCollected = (loot) => {
+    collectedLoots.push({ itemId: loot.itemId, x: loot.x, y: loot.y });
+  };
+
+  masks.spawnHoverLoot({
+    targetEntityId: 1,
+    itemId: 'iron_ore',
+    x: 13,
+    y: 12,
+    label: '+2 IRON ORE',
+    color: '#90a4ae',
+    scatterAngle: 0,
+  });
+  assert.equal(masks.getHoverLoots().length, 1);
+
+  // Advance 110ms (mid pop phase): item lifts upward into the air (z > 0.2)
+  masks.update(0.11, 1.0, 120, [player]);
+  const midPop = masks.getHoverLoots()[0];
+  assert.ok(midPop.z > 0.2, `Expected hover loot to pop upward, got z=${midPop.z}`);
+  assert.equal(collectedLoots.length, 0);
+
+  // Player moves to (17, 13) before and during magnetic flight
+  player.position!.x = 17;
+  player.position!.y = 13;
+  // Advance in realistic steps so visual rubber-band position also converges toward (17, 13)
+  for (let i = 0; i < 45; i++) {
+    masks.update(0.02, 1.0, 120, [player]);
+  }
+
+  assert.equal(collectedLoots.length, 1, 'Hover loot should be collected once upon reaching the player');
+  assert.equal(masks.getHoverLoots().length, 0, 'Collected hover loot should be removed from active list');
+  assert.equal(collectedLoots[0]?.itemId, 'iron_ore');
+  assert.ok(Math.hypot((collectedLoots[0]?.x ?? 0) - 17, (collectedLoots[0]?.y ?? 0) - 13) < 0.25);
+});
+
+

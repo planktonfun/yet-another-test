@@ -120,6 +120,9 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
   const lastFootstepTime = useRef<number>(0);
   const gatherStrikeTracker = useRef<Map<number, number>>(new Map());
   const pendingGatherNodeId = useRef<string | null>(null);
+  const lastDamageSourceRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const lastDamageAttackerIdRef = useRef<Map<number, number>>(new Map());
+  const lastSpellCasterRef = useRef<number | null>(null);
 
   // Sync React UI from ECS state
   const syncUiFromState = useCallback((currentTime: number) => {
@@ -130,14 +133,15 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
       setPlayerHp(player.health.current);
       setPlayerMaxHp(player.health.max);
     }
+    const projectedSpell = predictionRef.current.getProjectedSpellState(playerId, currentTime);
     if (player.mana) {
-      setPlayerMp(player.mana.current);
-      setPlayerMaxMp(player.mana.max);
+      setPlayerMp(projectedSpell.mana.current);
+      setPlayerMaxMp(projectedSpell.mana.max);
     }
     if (player.spellbook) {
-      setLastCastTimestamps({ ...player.spellbook.lastCastTimestamps });
-      setLastGlobalCastTimestamp(player.spellbook.lastGlobalCastTimestamp ?? 0);
-      setActiveCast(player.spellbook.activeCast);
+      setLastCastTimestamps({ ...projectedSpell.spellbook.lastCastTimestamps });
+      setLastGlobalCastTimestamp(projectedSpell.spellbook.lastGlobalCastTimestamp ?? 0);
+      setActiveCast(projectedSpell.spellbook.activeCast);
     }
     if (player.inventory) {
       setInventorySlots([...player.inventory.slots]);
@@ -168,6 +172,11 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
       if (craftNotificationTimeout.current) clearTimeout(craftNotificationTimeout.current);
       craftNotificationTimeout.current = setTimeout(() => setCraftNotification(null), 3200);
     };
+    renderer.onLootPickup = (collectorEntityId) => {
+      if (collectorEntityId === playerId) {
+        retroSound.playLootPickup();
+      }
+    };
 
     const handleResize = () => {
       if (!canvas.parentElement) return;
@@ -178,6 +187,10 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
     handleResize();
     window.addEventListener('resize', handleResize);
 
+    predictionRef.current.onOptimisticAction = (action) => {
+      rendererRef.current?.triggerOptimisticAction(action);
+    };
+
     // Subscribe to server events for audio & visual FX
     predictionRef.current.onEventReceived = (evt) => {
       if (evt.type === 'attack_started') {
@@ -185,14 +198,20 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
         if (evt.spellId) {
           rendererRef.current?.triggerWindup(
             evt.entityId,
-            SPELLS[evt.spellId]?.glowColor ?? '#b388ff',
-            evt.durationMs ?? 0
+            SPELLS[evt.spellId]?.color ?? '#ff9800',
+            evt.durationMs ?? 0,
+            evt.spellId
           );
         } else if (attacker?.position && evt.targetX !== undefined && evt.targetY !== undefined) {
           const dx = evt.targetX - attacker.position.x;
           const dy = evt.targetY - attacker.position.y;
           if (Math.abs(dx) > Math.abs(dy)) attacker.position.dir = dx > 0 ? 'right' : 'left';
           else if (Math.abs(dy) > 0.01) attacker.position.dir = dy > 0 ? 'down' : 'up';
+          rendererRef.current?.triggerWindup(
+            evt.entityId,
+            '#ffd54f',
+            Math.round((evt.durationMs ?? 650) * 0.35)
+          );
           rendererRef.current?.triggerAttack(
             evt.entityId,
             attacker.position.x,
@@ -206,31 +225,38 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
         const entity = predictionRef.current.localEntities.get(evt.entityId);
         const x = entity?.position?.x ?? evt.targetX ?? 0;
         const y = entity?.position?.y ?? evt.targetY ?? 0;
-        rendererRef.current?.triggerDeath(evt.entityId, x, y);
+        const source = lastDamageSourceRef.current.get(evt.entityId);
+        const killerId = lastDamageAttackerIdRef.current.get(evt.entityId) ?? lastSpellCasterRef.current ?? playerId;
+        rendererRef.current?.triggerDeath(evt.entityId, x, y, source?.x, source?.y, !!entity?.combat?.isEnemy, killerId);
       } else if (evt.type === 'entity_respawned') {
         const entity = predictionRef.current.localEntities.get(evt.entityId);
         if (entity?.position) rendererRef.current?.triggerRespawn(evt.entityId, entity.position.x, entity.position.y);
       } else if (evt.type === 'attack_hit') {
+        const attacker = predictionRef.current.localEntities.get(evt.entityId);
+        const targetId = evt.targetEntityId ?? evt.entityId;
         const target = evt.targetEntityId === undefined
           ? undefined
           : predictionRef.current.localEntities.get(evt.targetEntityId);
         const tx = target?.position?.x ?? evt.targetX ?? 0;
         const ty = target?.position?.y ?? evt.targetY ?? 0;
-        rendererRef.current?.triggerHit(evt.targetEntityId ?? evt.entityId, tx, ty, evt.value ?? 0, false, '#ff7043');
+        if (attacker?.position) {
+          lastDamageSourceRef.current.set(targetId, { x: attacker.position.x, y: attacker.position.y });
+        }
+        lastDamageAttackerIdRef.current.set(targetId, evt.entityId);
+        rendererRef.current?.triggerHit(targetId, tx, ty, evt.value ?? 0, false, '#ff7043', evt.entityId);
       } else if (evt.type === 'damage_tick') {
         const target = predictionRef.current.localEntities.get(evt.entityId);
         const tx = target?.position?.x ?? evt.targetX ?? 0;
         const ty = target?.position?.y ?? evt.targetY ?? 0;
         rendererRef.current?.triggerHit(evt.entityId, tx, ty, evt.value ?? 0, false, SPELLS[evt.spellId ?? '']?.color ?? '#ff5722');
       } else if (evt.type === 'spell_committed' && evt.spellId) {
+        lastSpellCasterRef.current = evt.entityId;
         retroSound.playSpellCast(evt.spellId);
         if (rendererRef.current) {
           const caster = predictionRef.current.localEntities.get(evt.entityId);
           const cx = caster?.position?.x ?? evt.targetX ?? 0;
           const cy = caster?.position?.y ?? evt.targetY ?? 0;
-          const spell = SPELLS[evt.spellId];
-          rendererRef.current.spawnParticleBurst(cx * 32 + 16, cy * 32 + 16, 14, spell?.glowColor ?? '#b388ff', 45, 3);
-          rendererRef.current.spawnSpellEffect(evt.spellId, cx, cy, evt.targetX ?? cx, evt.targetY ?? cy);
+          rendererRef.current.spawnSpellEffect(evt.entityId, evt.spellId, cx, cy, evt.targetX ?? cx, evt.targetY ?? cy);
         }
       } else if (evt.type === 'spell_impact' && evt.spellId) {
         retroSound.playSpellImpact(evt.spellId);
@@ -240,23 +266,28 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
           const ty = target?.position?.y ?? evt.targetY ?? 0;
           if ((evt.value ?? 0) < 0) {
             const damage = Math.abs(evt.value!);
+            if (evt.targetX !== undefined && evt.targetY !== undefined) {
+              lastDamageSourceRef.current.set(evt.entityId, { x: evt.targetX - 0.5, y: evt.targetY + 0.25 });
+            }
+            if (lastSpellCasterRef.current !== null) {
+              lastDamageAttackerIdRef.current.set(evt.entityId, lastSpellCasterRef.current);
+            }
             rendererRef.current.triggerHit(evt.entityId, tx, ty, damage, evt.spellId === 'meteor', SPELLS[evt.spellId]?.color ?? '#ff5252');
           } else {
             rendererRef.current.spawnFloatingText(tx, ty, `+${evt.value} HP`, '#69f0ae', 2.8);
           }
         }
       } else if (evt.type === 'gather_committed' && evt.nodeId) {
-        // Initial tool swing start sound
         const node = serverRef.current.mapData.resourceNodes.find((n) => n.id === evt.nodeId);
         if (node) {
           retroSound.playGather(node.type);
           if (rendererRef.current) {
             const quantity = evt.quantity ?? node.yieldQuantity;
-            const item = ITEMS[evt.itemId ?? node.yieldItemId];
+            const resolvedItemId = evt.itemId ?? node.yieldItemId;
+            const item = ITEMS[resolvedItemId];
             const itemName = `${item?.pixelGlyph ?? ''} ${item?.name ?? 'ITEM'}`.trim();
             const durationMs = evt.durationMs ?? 1200;
-            rendererRef.current.spawnParticleBurst(node.x * 32 + 16, node.y * 32 + 16, 12, node.color, 55, 3);
-            rendererRef.current.scheduleGatherFeedback(node.x, node.y, itemName, quantity, durationMs);
+            rendererRef.current.scheduleGatherFeedback(node.x, node.y, itemName, quantity, durationMs, evt.entityId, resolvedItemId);
           }
         }
       } else if (evt.type === 'craft_committed') {
@@ -270,7 +301,9 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
               forge?.x ?? crafter.position.x,
               forge?.y ?? crafter.position.y,
               durationMs,
-              `FORGED +${evt.quantity} ${item?.pixelGlyph ?? ''} ${item?.name ?? evt.itemId?.toUpperCase() ?? 'ITEM'}`
+              `FORGED +${evt.quantity} ${item?.pixelGlyph ?? ''} ${item?.name ?? evt.itemId?.toUpperCase() ?? 'ITEM'}`,
+              evt.entityId,
+              evt.itemId
             );
           }
         }
@@ -374,18 +407,19 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
           if (nodeState) node.respawnTimeMs = nodeState.nextRespawnTimestamp - nodeState.lastHarvestTimestamp;
         }
 
-        // Update renderer FX, particles, camera, and netcode ghost at final committed state
+        // Update renderer FX, latency masks, camera, and netcode ghost at final committed state
         renderer.timeScale = timeScaleRef.current;
+        renderer.pingMs = pingMsRef.current;
         renderer.showServerGhost = showServerGhostRef.current;
         renderer.serverGhost = {
           ...predictionRef.current.serverGhostPosition,
           pingMs: pingMsRef.current,
         };
 
-        renderer.update(dt, timestampNow);
+        const entityList = Array.from(predictionRef.current.localEntities.values());
+        renderer.update(dt, timestampNow, entityList);
 
         // Render Frame
-        const entityList = Array.from(predictionRef.current.localEntities.values());
         renderer.render(
           serverRef.current.mapData.tiles,
           serverRef.current.mapData.resourceNodes,
@@ -568,15 +602,26 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
     const renderer = rendererRef.current;
     const targetX = renderer ? renderer.targetTileX : 15;
     const targetY = renderer ? renderer.targetTileY : 12;
+    const castTimestamp = Date.now();
 
-    predictionRef.current.sendCommand({
+    const result = predictionRef.current.sendCommand({
       type: 'cast_spell',
       entityId: playerId,
       spellId,
       targetX,
       targetY,
-      clientTimestamp: Date.now(),
+      clientTimestamp: castTimestamp,
     });
+    if (!result.success) {
+      retroSound.playCooldownBlocked();
+      if (result.reason) {
+        setCommandError(result.reason);
+        if (commandErrorTimeout.current) clearTimeout(commandErrorTimeout.current);
+        commandErrorTimeout.current = setTimeout(() => setCommandError(null), 1600);
+      }
+    } else {
+      syncUiFromState(castTimestamp);
+    }
   };
 
   const handleInteract = () => {
@@ -698,8 +743,10 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
         onTogglePause={() => setIsPaused(!isPaused)}
         onStepFrame={() => {
           if (rendererRef.current) {
-            rendererRef.current.update(0.033, Date.now());
+            rendererRef.current.timeScale = timeScaleRef.current;
+            rendererRef.current.pingMs = pingMsRef.current;
             const entityList = Array.from(predictionRef.current.localEntities.values());
+            rendererRef.current.update(0.033, Date.now(), entityList);
             rendererRef.current.render(
               serverRef.current.mapData.tiles,
               serverRef.current.mapData.resourceNodes,

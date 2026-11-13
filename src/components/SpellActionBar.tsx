@@ -38,19 +38,19 @@ export const SpellActionBar: React.FC<SpellActionBarProps> = ({
     <div className="flex flex-col items-center pointer-events-none w-full max-w-xl select-none">
       {/* Central Spell Cast Bar Overlay (appears when casting) */}
       {activeCast && (
-        <div className="mb-3 px-4 py-2 bg-slate-900/90 border border-cyan-400/60 rounded shadow-[0_0_20px_rgba(6,182,212,0.5)] w-72 flex flex-col pointer-events-auto animate-fade-in">
+        <div className="mb-3 px-4 py-2 bg-[#0d111a]/95 border-2 border-cyan-500/80 rounded shadow-[0_8px_24px_rgba(0,0,0,0.85)] w-72 flex flex-col pointer-events-auto">
           <div className="flex justify-between items-center text-[10px] font-pixel text-cyan-300 mb-1">
             <span className="flex items-center gap-1.5">
               <span className="text-amber-400 font-bold">{SPELLS[activeCast.spellId]?.runeSymbol}</span>
-              <span>{SPELLS[activeCast.spellId]?.name || 'Casting...'}</span>
+              <span>{SPELLS[activeCast.spellId]?.name || 'Channeling...'}</span>
             </span>
             <span className="tabular-nums font-mono text-cyan-200">
               {Math.min(activeCast.castDurationMs, now - activeCast.startedAt)} / {activeCast.castDurationMs}ms
             </span>
           </div>
-          <div className="w-full h-2.5 bg-black/60 rounded-full overflow-hidden border border-cyan-700/40 p-0.5">
+          <div className="w-full h-2.5 bg-black/70 rounded overflow-hidden border border-cyan-700/50 p-0.5">
             <div
-              className="h-full bg-gradient-to-r from-cyan-500 via-blue-400 to-amber-300 rounded-full transition-all duration-75"
+              className="h-full bg-gradient-to-r from-cyan-500 to-amber-300 transition-all duration-75"
               style={{
                 width: `${Math.min(100, ((now - activeCast.startedAt) / activeCast.castDurationMs) * 100)}%`,
               }}
@@ -60,7 +60,7 @@ export const SpellActionBar: React.FC<SpellActionBarProps> = ({
       )}
 
       {/* Main Bottom Deck: Health Globe, 5 Spells, Mana Globe */}
-      <div className="flex items-center gap-3 p-2 bg-[#121620]/90 border border-slate-700/80 rounded-xl shadow-[0_8px_32px_rgba(0,0,0,0.8)] pointer-events-auto">
+      <div className="flex items-center gap-3 p-2 bg-[#121620]/95 border border-slate-700/90 rounded-xl shadow-[0_8px_32px_rgba(0,0,0,0.85)] pointer-events-auto">
         {/* Vitality Pip Readout */}
         <div className="flex flex-col items-center justify-center w-24 px-2 py-1 bg-red-950/40 border border-red-900/60 rounded-lg">
           <div className="flex justify-between w-full text-[9px] font-pixel text-red-400 mb-0.5">
@@ -92,12 +92,12 @@ export const SpellActionBar: React.FC<SpellActionBarProps> = ({
                 onClick={() => onCastSpell(spell.id)}
                 disabled={isOnCooldown || !hasEnoughMana}
                 title={`${spell.name} (${spell.hotkey}): ${spell.description} [${spell.manaCost} Mana, 0.5s global cooldown]`}
-                className={`relative w-12 h-14 rounded-lg flex flex-col items-center justify-between p-1 border transition-all cursor-pointer group ${
+                className={`relative w-12 h-14 rounded-lg flex flex-col items-center justify-between p-1 border transition-transform cursor-pointer group ${
                   isOnCooldown
                     ? 'bg-slate-900/80 border-slate-700 opacity-75'
                     : !hasEnoughMana
                     ? 'bg-slate-900/80 border-blue-900/40 opacity-60'
-                    : 'bg-slate-800/90 border-slate-600 hover:border-cyan-400 hover:shadow-[0_0_12px_rgba(6,182,212,0.4)] active:scale-95'
+                    : 'bg-slate-800/90 border-slate-600 hover:border-cyan-400 active:scale-95'
                 }`}
               >
                 {/* Hotkey Tag */}
@@ -114,7 +114,7 @@ export const SpellActionBar: React.FC<SpellActionBarProps> = ({
                 <div className="my-auto flex items-center justify-center">
                   <span
                     className="text-xl font-bold font-mono transition-transform group-hover:scale-110"
-                    style={{ color: spell.color, textShadow: `0 0 8px ${spell.glowColor}` }}
+                    style={{ color: spell.color }}
                   >
                     {spell.runeSymbol}
                   </span>
