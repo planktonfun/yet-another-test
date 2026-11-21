@@ -5,6 +5,7 @@
 
 import React from 'react';
 import { Play, RotateCcw, X, BookOpen, Sparkles, Anvil, Activity } from 'lucide-react';
+import { GAME_CONFIG } from '../config/game.config.ts';
 
 interface StatusModalProps {
   type: 'pause' | 'help';
@@ -26,7 +27,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         <div className="p-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="font-pixel text-xs text-cyan-300">
-              {type === 'pause' ? 'GAME PAUSED' : 'AETHERIA ADVENTURER GUIDE'}
+              {type === 'pause' ? 'GAME PAUSED' : `${GAME_CONFIG.game.name.toUpperCase()} ADVENTURER GUIDE`}
             </span>
           </div>
           <button

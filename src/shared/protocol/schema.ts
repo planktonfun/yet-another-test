@@ -5,7 +5,7 @@
 
 import protobuf from 'protobufjs';
 
-// Construct the authoritative Protocol Buffers Root for Aetheria Micro MMORPG
+// Construct the authoritative Protocol Buffers Root for the game
 const root = new protobuf.Root();
 
 // Command Envelope

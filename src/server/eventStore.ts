@@ -7,7 +7,7 @@ import { type ServerEvent } from '../shared/protocol/schema.ts';
 
 /**
  * Immutable Append-Only Event Store
- * All state mutations in Aetheria are permanently committed as timestamped events.
+ * All state mutations in the game are permanently committed as timestamped events.
  */
 export class EventStore {
   private events: ServerEvent[] = [];

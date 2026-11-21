@@ -7,6 +7,7 @@ import { Peer, type DataConnection } from 'peerjs';
 import { type ClientCommand, type ServerEvent } from '../../shared/protocol/schema.ts';
 import { encodeCommand, decodeCommand, encodeEvent, decodeEvent } from '../../shared/protocol/protobufCodec.ts';
 import { type Entity } from '../../shared/ecs/types.ts';
+import { GAME_CONFIG } from '../../config/game.config.ts';
 
 export interface MultiTabPeer {
   tabId: string;
@@ -92,10 +93,10 @@ export class MultiTabNetwork {
     // Resolve room ID from URL query (?room=...) or default to a stable shared room
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      const rawRoom = params.get('room') || 'aetheria-realm-v1';
-      this.roomId = rawRoom.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'aetheria-realm-v1';
+      const rawRoom = params.get('room') || GAME_CONFIG.netcode.defaultRoom;
+      this.roomId = rawRoom.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || GAME_CONFIG.netcode.defaultRoom;
     } else {
-      this.roomId = 'aetheria-realm-v1';
+      this.roomId = GAME_CONFIG.netcode.defaultRoom;
     }
 
     this.localEntityId = this.registerThisTab();
@@ -108,7 +109,7 @@ export class MultiTabNetwork {
       // 1. Local sub-millisecond tab communication via BroadcastChannel
       if ('BroadcastChannel' in window) {
         try {
-          this.channel = new BroadcastChannel(`aetheria_bc_${this.roomId}`);
+          this.channel = new BroadcastChannel(`${GAME_CONFIG.netcode.channelPrefix}_bc_${this.roomId}`);
           this.channel.onmessage = (event: MessageEvent<MultiTabMessage>) => this.handleMessage(event.data, 'local');
         } catch (err) {
           console.warn('BroadcastChannel initialization failed:', err);
@@ -191,13 +192,13 @@ export class MultiTabNetwork {
     if (typeof localStorage === 'undefined') return fallbackId;
     try {
       const now = Date.now();
-      const raw = localStorage.getItem(`aetheria_active_tabs_${this.roomId}`);
+      const raw = localStorage.getItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`);
       let tabs: Array<{ tabId: string; entityId: number; lastSeen: number }> = raw ? JSON.parse(raw) : [];
       tabs = tabs.filter((tab) => now - tab.lastSeen < 6000);
       const usedIds = new Set(tabs.map((tab) => tab.entityId));
       const entityId = this.randomEntityId(usedIds);
       tabs.push({ tabId: this.tabId, entityId, lastSeen: now });
-      localStorage.setItem(`aetheria_active_tabs_${this.roomId}`, JSON.stringify(tabs));
+      localStorage.setItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`, JSON.stringify(tabs));
       return entityId;
     } catch (err) {
       console.warn('Could not register tab in local storage:', err);
@@ -209,13 +210,13 @@ export class MultiTabNetwork {
     if (typeof localStorage === 'undefined') return;
     try {
       const now = Date.now();
-      const raw = localStorage.getItem(`aetheria_active_tabs_${this.roomId}`);
+      const raw = localStorage.getItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`);
       let tabs: Array<{ tabId: string; entityId: number; lastSeen: number }> = raw ? JSON.parse(raw) : [];
       tabs = tabs.filter((tab) => now - tab.lastSeen < 6000);
       const me = tabs.find((tab) => tab.tabId === this.tabId);
       if (me) me.lastSeen = now;
       else tabs.push({ tabId: this.tabId, entityId: this.localEntityId, lastSeen: now });
-      localStorage.setItem(`aetheria_active_tabs_${this.roomId}`, JSON.stringify(tabs));
+      localStorage.setItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`, JSON.stringify(tabs));
     } catch (err) {
       console.warn('Could not refresh tab registration:', err);
     }
@@ -224,11 +225,11 @@ export class MultiTabNetwork {
   private unregisterThisTab() {
     if (typeof localStorage === 'undefined') return;
     try {
-      const raw = localStorage.getItem(`aetheria_active_tabs_${this.roomId}`);
+      const raw = localStorage.getItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`);
       if (!raw) return;
       const tabs: Array<{ tabId: string; entityId: number; lastSeen: number }> = JSON.parse(raw);
       localStorage.setItem(
-        `aetheria_active_tabs_${this.roomId}`,
+        `${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`,
         JSON.stringify(tabs.filter((tab) => tab.tabId !== this.tabId))
       );
     } catch (err) {

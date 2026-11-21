@@ -5,7 +5,7 @@
 
 import { COMPONENT_MASK, type Direction, type Entity } from './types.ts';
 
-const MAGIC = 0xae; // Aetheria magic byte
+const MAGIC = 0xae; // Game magic byte (kept stable for wire compatibility)
 const VERSION = 1;
 
 const DIR_MAP: Record<Direction, number> = {

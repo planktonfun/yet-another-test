@@ -1,12 +1,13 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { Server } from 'node:http';
-import path from 'path';
+import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import { attachOnlineRelay } from './src/server/onlineRelay.ts';
+import { GAME_CONFIG } from './src/config/game.config.ts';
 
 const onlineRelayPlugin: Plugin = {
-  name: 'aetheria-online-relay',
+  name: `${GAME_CONFIG.netcode.channelPrefix}-online-relay`,
   configureServer(server) {
     return () => {
       if (!(server.httpServer instanceof Server)) throw new Error('Vite HTTP server is unavailable for the online realm');
@@ -24,14 +25,13 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss(), onlineRelayPlugin],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
+      port: GAME_CONFIG.server.port,
+      host: '0.0.0.0',
       hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };
