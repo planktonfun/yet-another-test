@@ -1,6 +1,0 @@
-{
-  "name": "Aetheria: Micro MMORPG Sandbox",
-  "description": "Retro pixel MMORPG sandbox featuring commit-first event-sourcing, optimistic client prediction, pure timestamp spell casting, and ECS binary state serialization.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

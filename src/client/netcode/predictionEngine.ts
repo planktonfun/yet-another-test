@@ -12,6 +12,7 @@ import { updateEntityMovement } from '../../shared/ecs/movementSystem.ts';
 import { isTileWalkable, RESOURCE_GATHER_RANGE } from '../../shared/domain/map.ts';
 import { type OptimisticAction } from '../canvas/latencyMasks.ts';
 import { computeProjectedSpellState, validateSpellCommand } from './spellValidation.ts';
+import { GAME_CONFIG } from '../../config/game.config.ts';
 
 export interface NetworkPacketRecord {
   id: number;
@@ -44,7 +45,7 @@ export class PredictionEngine {
   public packetHistory: NetworkPacketRecord[] = [];
   public nextPacketId = 1;
 
-  public pingMs: number = 120;
+  public pingMs: number = GAME_CONFIG.netcode.defaultPingMs;
   public simulatedJitter: number = 8;
   public isConnected: boolean = true;
   public onEventReceived?: (event: ServerEvent) => void;
@@ -58,7 +59,7 @@ export class PredictionEngine {
     dir: 'down',
     moving: false,
     isCasting: false,
-    pingMs: 120,
+    pingMs: GAME_CONFIG.netcode.defaultPingMs,
   };
 
   // Bot autonomous wander timers
@@ -212,7 +213,7 @@ export class PredictionEngine {
    */
   public sendCommand(cmd: ClientCommand): { success: boolean; reason?: string } {
     if (!this.isConnected) {
-      return { success: false, reason: 'Disconnected from Aetheria server' };
+      return { success: false, reason: 'Disconnected from server' };
     }
 
     // Client-side pre-validation: never send or optimistically animate spells that cannot be cast

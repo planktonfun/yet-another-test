@@ -21,6 +21,7 @@ import { findResourceApproachPosition, RESOURCE_GATHER_RANGE } from '../shared/d
 import { type Entity, type ActiveCast, type InventorySlot, type CraftJob } from '../shared/ecs/types.ts';
 import { type ServerEvent } from '../shared/protocol/schema.ts';
 import { type InternetStatus } from '../client/netcode/multiTabNetwork.ts';
+import { GAME_CONFIG } from '../config/game.config.ts';
 import { Backpack, Flame, ArrowLeftRight, Activity } from 'lucide-react';
 
 interface GameViewProps {
@@ -42,10 +43,10 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
 
   // Game UI State (throttled to avoid 60Hz React reconciliation overhead)
   const [now, setNow] = useState<number>(Date.now());
-  const [playerHp, setPlayerHp] = useState<number>(100);
-  const [playerMaxHp, setPlayerMaxHp] = useState<number>(100);
-  const [playerMp, setPlayerMp] = useState<number>(100);
-  const [playerMaxMp, setPlayerMaxMp] = useState<number>(100);
+  const [playerHp, setPlayerHp] = useState<number>(GAME_CONFIG.player.maxHp);
+  const [playerMaxHp, setPlayerMaxHp] = useState<number>(GAME_CONFIG.player.maxHp);
+  const [playerMp, setPlayerMp] = useState<number>(GAME_CONFIG.player.maxMp);
+  const [playerMaxMp, setPlayerMaxMp] = useState<number>(GAME_CONFIG.player.maxMp);
   const [lastCastTimestamps, setLastCastTimestamps] = useState<Record<string, number>>({});
   const [lastGlobalCastTimestamp, setLastGlobalCastTimestamp] = useState<number>(0);
   const [activeCast, setActiveCast] = useState<ActiveCast | null>(null);
@@ -71,7 +72,7 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
   // Slow-Mo, Server Ghost, and Multi-Tab presence
   const [timeScale, setTimeScale] = useState<number>(1.0);
   const [showServerGhost, setShowServerGhost] = useState<boolean>(true);
-  const [pingMs, setPingMs] = useState<number>(120);
+  const [pingMs, setPingMs] = useState<number>(GAME_CONFIG.netcode.defaultPingMs);
   const [onlinePlayerCount, setOnlinePlayerCount] = useState<number>(prediction.multiTab.onlinePlayerCount);
   const [internetStatus, setInternetStatus] = useState<InternetStatus>(prediction.multiTab.internetStatus);
   const [onlinePeers, setOnlinePeers] = useState<Array<{ id: number; name: string; slots: InventorySlot[] }>>([]);

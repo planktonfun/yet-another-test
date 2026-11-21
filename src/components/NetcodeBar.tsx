@@ -6,6 +6,7 @@
 import React, { useState } from 'react';
 import { Volume2, VolumeX, Tv, Activity, RefreshCw, HelpCircle, Pause, Play, Users, Ghost, Gauge, UserPlus, Copy, Check, Wifi, WifiOff } from 'lucide-react';
 import { type InternetStatus } from '../client/netcode/multiTabNetwork.ts';
+import { GAME_CONFIG } from '../config/game.config.ts';
 
 interface NetcodeBarProps {
   pingMs: number;
@@ -72,7 +73,7 @@ export const NetcodeBar: React.FC<NetcodeBarProps> = ({
       <div className="flex items-center gap-2">
         <div className="flex items-center gap-1.5">
           <span className="font-pixel text-[11px] text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-400">
-            AETHERIA
+            {GAME_CONFIG.game.name.toUpperCase()}
           </span>
           <span className="text-[8px] font-pixel text-slate-500">MMORPG</span>
         </div>

@@ -11,6 +11,7 @@ import { RECIPES } from '../shared/domain/recipes.ts';
 import { generateInitialMap, isTileWalkable, RESOURCE_GATHER_RANGE, type ResourceNode } from '../shared/domain/map.ts';
 import { canCastSpell, projectState } from '../shared/ecs/projector.ts';
 import { serializeEntitiesToBinary } from '../shared/ecs/binarySerializer.ts';
+import { GAME_CONFIG } from '../config/game.config.ts';
 
 export class StatelessServerEngine {
   public eventStore: EventStore;
@@ -32,8 +33,8 @@ export class StatelessServerEngine {
     player.id = entityId;
     if (player.position) {
       const offset = entityId - 1000;
-      player.position.x = 15 + (offset % 5) * 0.25;
-      player.position.y = 12 + (Math.floor(offset / 5) % 5) * 0.25;
+      player.position.x = GAME_CONFIG.player.startX + (offset % 5) * 0.25;
+      player.position.y = GAME_CONFIG.player.startY + (Math.floor(offset / 5) % 5) * 0.25;
       player.position.targetX = player.position.x;
       player.position.targetY = player.position.y;
     }
@@ -52,8 +53,8 @@ export class StatelessServerEngine {
       player.id = entityId;
       if (player.position) {
         const offset = entityId - 1000;
-        player.position.x = 15 + (offset % 5) * 0.25;
-        player.position.y = 12 + (Math.floor(offset / 5) % 5) * 0.25;
+        player.position.x = GAME_CONFIG.player.startX + (offset % 5) * 0.25;
+        player.position.y = GAME_CONFIG.player.startY + (Math.floor(offset / 5) % 5) * 0.25;
         player.position.targetX = player.position.x;
         player.position.targetY = player.position.y;
       }
@@ -93,22 +94,22 @@ export class StatelessServerEngine {
         COMPONENT_MASK.CRAFTING |
         COMPONENT_MASK.APPEARANCE,
       position: {
-        x: 15,
-        y: 12,
-        targetX: 15,
-        targetY: 12,
-        speed: 4.2,
+        x: GAME_CONFIG.player.startX,
+        y: GAME_CONFIG.player.startY,
+        targetX: GAME_CONFIG.player.startX,
+        targetY: GAME_CONFIG.player.startY,
+        speed: GAME_CONFIG.player.speed,
         moving: false,
         dir: 'down',
       },
       health: {
-        current: 100,
-        max: 100,
+        current: GAME_CONFIG.player.maxHp,
+        max: GAME_CONFIG.player.maxHp,
       },
       mana: {
-        current: 100,
-        max: 100,
-        regenRatePerSec: 6.0,
+        current: GAME_CONFIG.player.maxMp,
+        max: GAME_CONFIG.player.maxMp,
+        regenRatePerSec: GAME_CONFIG.player.manaRegenPerSec,
         lastRegenTimestamp: Date.now(),
       },
       spellbook: {
@@ -117,7 +118,7 @@ export class StatelessServerEngine {
         activeCast: null,
       },
       inventory: {
-        maxSlots: 16,
+        maxSlots: GAME_CONFIG.player.inventorySlots,
         slots: [
           { itemId: 'iron_ore', quantity: 6 },
           { itemId: 'oak_wood', quantity: 4 },

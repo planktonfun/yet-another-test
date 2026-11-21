@@ -5,6 +5,7 @@
 
 import React, { useEffect } from 'react';
 import { Sparkles, Shield, Play } from 'lucide-react';
+import { GAME_CONFIG } from '../config/game.config.ts';
 
 interface TitleScreenProps {
   onStart: () => void;
@@ -32,7 +33,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStart }) => {
       <div className="relative z-10 w-full max-w-4xl flex items-center justify-between text-xs text-slate-400 font-pixel tracking-wider">
         <div className="flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="text-emerald-400">REALM: AETHERIA PRIME</span>
+          <span className="text-emerald-400">REALM: {GAME_CONFIG.game.realmName}</span>
         </div>
         <div className="flex items-center gap-4 text-[10px]">
           <span>NETCODE: EVENT-SOURCED</span>
@@ -56,10 +57,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStart }) => {
 
         {/* Title SVG Lockup */}
         <h1 className="font-pixel text-4xl sm:text-5xl text-transparent bg-clip-text bg-gradient-to-b from-white via-cyan-100 to-blue-400 tracking-wider drop-shadow-[0_4px_16px_rgba(34,211,238,0.4)] mb-3">
-          AETHERIA
+          {GAME_CONFIG.game.name.toUpperCase()}
         </h1>
         <p className="font-pixel text-xs sm:text-sm text-cyan-300/80 tracking-widest uppercase mb-2">
-          Micro MMORPG Sandbox
+          {GAME_CONFIG.game.tagline}
         </p>
         <p className="text-xs text-slate-400 max-w-md font-mono mb-8">
           Commit-First Event Sourcing · Zero Server Cooldown Timers · Pure Timestamp Projection · Retro 16-Bit Pixel Humans
