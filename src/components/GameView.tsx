@@ -15,6 +15,9 @@ import { GrandForgeModal } from './GrandForgeModal.tsx';
 import { InventoryModal } from './InventoryModal.tsx';
 import { TradeModal } from './TradeModal.tsx';
 import { StatusModal } from './StatusModal.tsx';
+import { VoiceChatControl } from './VoiceChatControl.tsx';
+import { ProximityVoice, type VoicePeerState, type VoiceStatus } from '../client/audio/proximityVoice.ts';
+import { VOICE_PROXIMITY_RADIUS } from '../shared/domain/voice.ts';
 import { SPELLS } from '../shared/domain/spells.ts';
 import { ITEMS } from '../shared/domain/items.ts';
 import { findResourceApproachPosition, RESOURCE_GATHER_RANGE } from '../shared/domain/map.ts';
@@ -38,6 +41,35 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
   const playerId = prediction.localPlayerId;
   const serverRef = useRef<StatelessServerEngine>(server);
   const predictionRef = useRef<PredictionEngine>(prediction);
+
+  // Proximity voice chat rides on the same PeerJS mesh as the game state.
+  const voice = React.useMemo(() => new ProximityVoice(prediction.multiTab), [prediction]);
+  const voiceRef = useRef<ProximityVoice>(voice);
+  voiceRef.current = voice;
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>(voice.status);
+  const [voiceError, setVoiceError] = useState<string | null>(voice.error);
+  const [voicePeers, setVoicePeers] = useState<VoicePeerState[]>([]);
+  const [isSelfSpeaking, setIsSelfSpeaking] = useState<boolean>(false);
+
+  useEffect(() => {
+    voice.onStatusChange = (status, error) => {
+      setVoiceStatus(status);
+      setVoiceError(error);
+      if (rendererRef.current) {
+        rendererRef.current.voiceRadiusTiles = status === 'on' ? VOICE_PROXIMITY_RADIUS : 0;
+        if (status !== 'on') rendererRef.current.speakingEntityIds = new Set();
+      }
+      if (status !== 'on') {
+        setVoicePeers([]);
+        setIsSelfSpeaking(false);
+      }
+    };
+    if (GAME_CONFIG.voice.enabledByDefault) void voice.enable();
+    return () => {
+      voice.onStatusChange = undefined;
+      voice.destroy();
+    };
+  }, [voice]);
 
   useEffect(() => () => prediction.multiTab.destroy(), [prediction]);
 
@@ -435,6 +467,15 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
       uiThrottle += dt;
       if (uiThrottle >= 0.1) {
         uiThrottle = 0;
+        const voiceChat = voiceRef.current;
+        if (voiceChat.enabled) {
+          const entities = predictionRef.current.localEntities;
+          voiceChat.update(entities.get(playerId)?.position, (id) => entities.get(id)?.position);
+          renderer.speakingEntityIds = voiceChat.getSpeakingEntityIds(playerId);
+          renderer.voiceRadiusTiles = VOICE_PROXIMITY_RADIUS;
+          setVoicePeers(voiceChat.getPeerStates());
+          setIsSelfSpeaking(voiceChat.isSelfSpeaking);
+        }
         syncUiFromState(timestampNow);
       }
 
@@ -498,6 +539,11 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
       if (e.code === 'Tab') {
         e.preventDefault();
         setIsInspectorOpen((prev) => !prev);
+      }
+
+      // Proximity voice chat with 'KeyV'
+      if (e.code === 'KeyV' && !e.repeat) {
+        void voiceRef.current.toggle();
       }
 
       // Mute with 'KeyM'
@@ -789,6 +835,15 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
             {craftNotification}
           </div>
         )}
+
+        <VoiceChatControl
+          status={voiceStatus}
+          error={voiceError}
+          internetStatus={internetStatus}
+          selfSpeaking={isSelfSpeaking}
+          peers={voicePeers}
+          onToggle={() => void voice.toggle()}
+        />
 
         {/* Floating Quick Action Dock (Bottom Right) */}
         <div className="absolute bottom-4 right-4 flex items-center gap-2 z-20 pointer-events-auto">

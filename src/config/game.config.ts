@@ -15,6 +15,7 @@
  *    • Accent colors / theme ............ this file  →  `theme`
  *    • Server port + WebSocket path ..... this file  →  `server`
  *    • Player HP/MP/speed/spawn ......... this file  →  `player`
+ *    • Proximity voice chat range ....... this file  →  `voice`
  *    • Map size / tiles / nodes ......... src/shared/domain/map.ts
  *    • Spells ........................... src/shared/domain/spells.ts
  *    • Items ............................ src/shared/domain/items.ts
@@ -78,6 +79,23 @@ export const GAME_CONFIG = {
     channelPrefix: 'aetheria',
     /** Simulated network latency in ms (PredictionEngine default). */
     defaultPingMs: 120,
+    /**
+     * PeerJS signaling server used to set up the WebRTC mesh (game data + voice).
+     * `null` uses the free public PeerJS cloud. For production, run your own
+     * (`npx peerjs --port 9000`) and set e.g. { host: 'peer.example.com', port: 443, path: '/', secure: true }.
+     */
+    peerServer: null as null | { host: string; port: number; path: string; secure: boolean },
+  },
+
+  voice: {
+    /** Voice starts off: joining needs a click/keypress so the browser can ask for the mic. */
+    enabledByDefault: false,
+    /** Players farther than this (in tiles) can't hear each other at all. */
+    proximityRadius: 10,
+    /** Within this distance (tiles) you hear someone at full volume. */
+    fullVolumeRadius: 2,
+    /** Pan voices left/right based on where the speaker stands relative to you. */
+    spatialPanning: true,
   },
 } as const;
 

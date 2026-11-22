@@ -17,11 +17,13 @@ export interface MultiTabPeer {
   classType: 'mage' | 'knight' | 'ranger' | 'artisan';
   lastSeen: number;
   isHost?: boolean;
+  /** Whether this player has joined proximity voice. */
+  voiceEnabled?: boolean;
 }
 
 export type MultiTabMessage =
-  | { type: 'hello'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; isHost?: boolean }
-  | { type: 'heartbeat'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; isHost?: boolean }
+  | { type: 'hello'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; isHost?: boolean; voiceEnabled?: boolean }
+  | { type: 'heartbeat'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; isHost?: boolean; voiceEnabled?: boolean }
   | { type: 'goodbye'; msgId: string; tabId: string; entityId: number }
   | { type: 'binary_command'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; requestId: string; binary: Uint8Array | number[] }
   | { type: 'command_rejected'; msgId: string; tabId: string; targetTabId: string; requestId: string; reason: string }
@@ -64,6 +66,7 @@ export class MultiTabNetwork {
   public localName: string;
   public localClass: MultiTabPeer['classType'];
   public isHost = false;
+  public localVoiceEnabled = false;
   public internetStatus: InternetStatus = 'connecting';
   public onlinePlayerCount = 1;
   public peers: Map<string, MultiTabPeer> = new Map();
@@ -82,6 +85,8 @@ export class MultiTabNetwork {
   public onBotSpawn?: (entity: Entity) => void;
   public onInternetStatusChange?: (status: InternetStatus) => void;
   public onOnlinePlayerCountChange?: (count: number) => void;
+  /** Fired whenever a (new) PeerJS peer finishes connecting to the signaling server. */
+  public onPeerOpen?: (peer: Peer) => void;
 
   private heartbeatInterval: ReturnType<typeof setInterval> | null = null;
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -130,6 +135,7 @@ export class MultiTabNetwork {
           name: this.localName,
           classType: this.localClass,
           isHost: this.isHost,
+          voiceEnabled: this.localVoiceEnabled,
         });
         this.broadcast(heartbeat);
         this.broadcastP2P(heartbeat);
@@ -259,9 +265,7 @@ export class MultiTabNetwork {
 
     // Attempt 1: Try to register as Room Host
     try {
-      const hostCandidate = new Peer(hostPeerId, {
-        debug: 1,
-      });
+      const hostCandidate = new Peer(hostPeerId, this.peerOptions());
 
       let hostFailed = false;
 
@@ -273,6 +277,7 @@ export class MultiTabNetwork {
         this.setInternetStatus('online');
         this.setupPeerEventHandlers(hostCandidate);
         console.log(`[P2P] Established as realm HOST: ${id}`);
+        this.onPeerOpen?.(hostCandidate);
         this.broadcastHello();
       });
 
@@ -297,12 +302,36 @@ export class MultiTabNetwork {
     }
   }
 
+  private peerOptions() {
+    const server = GAME_CONFIG.netcode.peerServer;
+    return server ? { debug: 1, host: server.host, port: server.port, path: server.path, secure: server.secure } : { debug: 1 };
+  }
+
+  /** The live PeerJS peer (null while offline / reconnecting). Used by proximity voice for media calls. */
+  public get activePeer(): Peer | null {
+    return this.peer && !this.peer.destroyed && this.peer.open ? this.peer : null;
+  }
+
+  /** Advertise whether we've joined proximity voice (sent immediately, then with every heartbeat). */
+  public setVoiceEnabled(enabled: boolean) {
+    this.localVoiceEnabled = enabled;
+    const heartbeat = this.createMessage<MultiTabMessage>({
+      type: 'heartbeat',
+      tabId: this.tabId,
+      peerId: this.peerId,
+      entityId: this.localEntityId,
+      name: this.localName,
+      classType: this.localClass,
+      isHost: this.isHost,
+      voiceEnabled: enabled,
+    });
+    this.broadcastEverywhere(heartbeat);
+  }
+
   private initClientPeer(hostPeerId: string) {
     const clientPeerId = `${this.roomId}-p-${this.randomHex(5)}`;
     try {
-      const clientPeer = new Peer(clientPeerId, {
-        debug: 1,
-      });
+      const clientPeer = new Peer(clientPeerId, this.peerOptions());
 
       clientPeer.on('open', (id) => {
         this.peer = clientPeer;
@@ -311,6 +340,7 @@ export class MultiTabNetwork {
         this.setInternetStatus('online');
         this.setupPeerEventHandlers(clientPeer);
         console.log(`[P2P] Established as realm CLIENT: ${id}`);
+        this.onPeerOpen?.(clientPeer);
 
         // Connect directly to Host
         this.connectToPeer(hostPeerId);
@@ -371,6 +401,7 @@ export class MultiTabNetwork {
         name: this.localName,
         classType: this.localClass,
         isHost: this.isHost,
+        voiceEnabled: this.localVoiceEnabled,
       });
       this.sendDirect(conn, hello);
 
@@ -513,6 +544,7 @@ export class MultiTabNetwork {
       name: this.localName,
       classType: this.localClass,
       isHost: this.isHost,
+      voiceEnabled: this.localVoiceEnabled,
     });
     this.broadcast(hello);
     this.broadcastP2P(hello);
@@ -683,6 +715,7 @@ export class MultiTabNetwork {
             name: this.localName,
             classType: this.localClass,
             isHost: this.isHost,
+            voiceEnabled: this.localVoiceEnabled,
           });
           if (transport === 'local') this.broadcast(reply);
           else this.broadcastP2P(reply);
@@ -793,7 +826,7 @@ export class MultiTabNetwork {
   }
 
   private upsertPeer(
-    peerInfo: Pick<MultiTabPeer, 'tabId' | 'entityId' | 'name' | 'classType'> & { peerId?: string; isHost?: boolean },
+    peerInfo: Pick<MultiTabPeer, 'tabId' | 'entityId' | 'name' | 'classType'> & { peerId?: string; isHost?: boolean; voiceEnabled?: boolean },
     _transport: 'local' | 'internet'
   ): MultiTabPeer {
     const existing = this.peers.get(peerInfo.tabId);
@@ -803,6 +836,7 @@ export class MultiTabNetwork {
       existing.classType = peerInfo.classType;
       existing.peerId = peerInfo.peerId || existing.peerId;
       existing.isHost = peerInfo.isHost ?? existing.isHost;
+      if ('voiceEnabled' in peerInfo) existing.voiceEnabled = !!peerInfo.voiceEnabled;
       existing.lastSeen = Date.now();
       return existing;
     }
@@ -814,6 +848,7 @@ export class MultiTabNetwork {
       name: peerInfo.name,
       classType: peerInfo.classType,
       isHost: peerInfo.isHost,
+      voiceEnabled: 'voiceEnabled' in peerInfo ? !!peerInfo.voiceEnabled : undefined,
       lastSeen: Date.now(),
     };
     this.peers.set(peer.tabId, peer);

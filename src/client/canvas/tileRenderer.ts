@@ -73,6 +73,10 @@ export class TileRenderer {
   private readonly activeCraftEffects: ActiveCraftEffect[] = [];
   private readonly nodeStrikeBurstGate = new Map<string, number>();
   private nextTextId = 1;
+  /** Entities currently talking in proximity voice (draws a speaker icon over their head). */
+  public speakingEntityIds: Set<number> = new Set();
+  /** When > 0, draws the local player's voice hearing radius (in tiles). */
+  public voiceRadiusTiles = 0;
   private nextFxId = 1;
   public onCraftComplete?: (text: string) => void;
   public onLootPickup?: (collectorEntityId: number) => void;
@@ -475,6 +479,9 @@ export class TileRenderer {
     this.latencyMasks.renderDroppedRagdollProps(ctx);
     this.latencyMasks.renderPortals(ctx);
 
+    // 4d. Proximity voice hearing radius around the local player
+    this.renderVoiceRadius(player);
+
     // 5. Render Entities (sorted by Y for correct 2.5D depth)
     const sortedEntities = [...entities].sort((a, b) => {
       const ay = a.position ? a.position.y : 0;
@@ -499,6 +506,9 @@ export class TileRenderer {
 
     // 7. Render Typed Pixel Particles (Debris, Smoke, Sparks, Dust, Embers, Shards, Steam)
     this.latencyMasks.renderParticles(ctx);
+
+    // 7b. Proximity voice "speaking" indicators
+    this.renderSpeakingIndicators(entities, now);
 
     // 8. Render Floating Combat Text
     this.renderFloatingText();
@@ -1299,6 +1309,59 @@ export class TileRenderer {
         ctx.restore();
       }
     }
+  }
+
+  private renderVoiceRadius(player: Entity | undefined) {
+    if (this.voiceRadiusTiles <= 0 || !player?.position) return;
+    const ctx = this.ctx;
+    const mask = this.latencyMasks.getEntityVisualMaskState(player);
+    const cx = mask.visualX * TILE_SIZE + 16;
+    const cy = mask.visualY * TILE_SIZE + 16;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, this.voiceRadiusTiles * TILE_SIZE, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private renderSpeakingIndicators(entities: Entity[], now: number) {
+    if (this.speakingEntityIds.size === 0) return;
+    const ctx = this.ctx;
+    ctx.save();
+    for (const ent of entities) {
+      if (!ent.position || !this.speakingEntityIds.has(ent.id)) continue;
+      const mask = this.latencyMasks.getEntityVisualMaskState(ent);
+      // Centered just above the name tag.
+      const x = Math.round(mask.visualX * TILE_SIZE + 16);
+      const y = Math.round(mask.visualY * TILE_SIZE) - 14;
+      // Speaker body
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(x - 6, y - 1, 6, 6);
+      ctx.fillStyle = '#34d399';
+      ctx.fillRect(x - 5, y + 1, 2, 2);
+      ctx.beginPath();
+      ctx.moveTo(x - 3, y + 1);
+      ctx.lineTo(x, y - 2);
+      ctx.lineTo(x, y + 6);
+      ctx.lineTo(x - 3, y + 3);
+      ctx.closePath();
+      ctx.fill();
+      // Pulsing sound waves
+      const phase = (now / 140) % 3;
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 2; i++) {
+        ctx.globalAlpha = phase > i ? 1 : 0.35;
+        ctx.beginPath();
+        ctx.arc(x + 1, y + 2, 3 + i * 3, -Math.PI / 3, Math.PI / 3);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
   }
 
   private renderFloatingText() {
