@@ -15,6 +15,7 @@
  *    • Accent colors / theme ............ this file  →  `theme`
  *    • Server port + WebSocket path ..... this file  →  `server`
  *    • Player HP/MP/speed/spawn ......... this file  →  `player`
+ *    • Proximity chat range / limits .... this file  →  `chat`
  *    • Map size / tiles / nodes ......... src/shared/domain/map.ts
  *    • Spells ........................... src/shared/domain/spells.ts
  *    • Items ............................ src/shared/domain/items.ts
@@ -78,6 +79,21 @@ export const GAME_CONFIG = {
     channelPrefix: 'aetheria',
     /** Simulated network latency in ms (PredictionEngine default). */
     defaultPingMs: 120,
+  },
+
+  chat: {
+    /** Whether proximity chat starts enabled (players can toggle it with [C]). */
+    enabledByDefault: true,
+    /** Max distance (in tiles) between speaker and listener for a message to be heard. */
+    proximityRadius: 8,
+    /** Max characters per message. */
+    maxMessageLength: 120,
+    /** How long a speech bubble stays above a speaker's head (ms). */
+    bubbleDurationMs: 5000,
+    /** How many messages the chat log keeps. */
+    historySize: 40,
+    /** Minimum gap between messages from one player (ms) — basic spam guard. */
+    minSendIntervalMs: 400,
   },
 } as const;
 

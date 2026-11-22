@@ -13,7 +13,7 @@ npm install        # add --legacy-peer-deps if your npm is strict about peers
 npm run dev        # → http://localhost:3000
 ```
 
-Walk with WASD / click, cast with 1–5, gather with E, forge/inventory/trader panels in the HUD.
+Walk with WASD / click, cast with 1–5, gather with E, forge/inventory/trader panels in the HUD. Press Enter to talk in **proximity chat** (only players within `GAME_CONFIG.chat.proximityRadius` tiles hear you) and C to toggle it on/off.
 
 ## Make it yours
 

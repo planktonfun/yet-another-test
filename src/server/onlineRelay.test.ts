@@ -92,6 +92,22 @@ test('Online relay shares peer presence and routes messages between players', as
     const command = await relayedCommand;
     assert.equal(command.entityId, 34568);
     assert.equal(command.name, 'Player Two');
+
+    const relayedChat = waitForMessage(first, 'chat');
+    second.send(JSON.stringify({
+      type: 'chat',
+      tabId: 'player-two',
+      entityId: 1,
+      name: 'spoofed name',
+      text: '  hello nearby  ',
+      x: 10,
+      y: 12,
+      sentAt: Date.now(),
+    }));
+    const chat = await relayedChat;
+    assert.equal(chat.entityId, 34568);
+    assert.equal(chat.name, 'Player Two');
+    assert.equal(chat.text, 'hello nearby');
   } finally {
     first.close();
     second.close();

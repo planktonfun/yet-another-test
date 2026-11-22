@@ -15,6 +15,8 @@ import { GrandForgeModal } from './GrandForgeModal.tsx';
 import { InventoryModal } from './InventoryModal.tsx';
 import { TradeModal } from './TradeModal.tsx';
 import { StatusModal } from './StatusModal.tsx';
+import { ProximityChat, type ChatLogEntry } from './ProximityChat.tsx';
+import { isWithinChatRange, chatDistance, CHAT_PROXIMITY_RADIUS } from '../shared/domain/chat.ts';
 import { SPELLS } from '../shared/domain/spells.ts';
 import { ITEMS } from '../shared/domain/items.ts';
 import { findResourceApproachPosition, RESOURCE_GATHER_RANGE } from '../shared/domain/map.ts';
@@ -82,6 +84,73 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
   const craftNotificationTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onlinePeersRef = useRef(onlinePeers);
   onlinePeersRef.current = onlinePeers;
+
+  // Proximity chat
+  const [isChatEnabled, setIsChatEnabled] = useState<boolean>(GAME_CONFIG.chat.enabledByDefault);
+  const [chatMessages, setChatMessages] = useState<ChatLogEntry[]>([]);
+  const [chatFocusRequest, setChatFocusRequest] = useState<number>(0);
+  const [nearbyChatCount, setNearbyChatCount] = useState<number>(0);
+  const isChatEnabledRef = useRef<boolean>(isChatEnabled);
+  isChatEnabledRef.current = isChatEnabled;
+  const lastChatSentAt = useRef<number>(0);
+  const chatSeq = useRef<number>(0);
+
+  const appendChat = useCallback((entry: Omit<ChatLogEntry, 'id'>) => {
+    const id = `chat-${++chatSeq.current}`;
+    setChatMessages((prev) => [...prev, { ...entry, id }].slice(-GAME_CONFIG.chat.historySize));
+  }, []);
+
+  useEffect(() => {
+    prediction.multiTab.onChatMessage = (packet) => {
+      if (!isChatEnabledRef.current) return;
+      const listener = prediction.localEntities.get(playerId)?.position;
+      if (!listener) return;
+      // Prefer the speaker's locally simulated position; fall back to what they reported.
+      const speakerPos = prediction.localEntities.get(packet.entityId)?.position ?? { x: packet.x, y: packet.y };
+      if (!isWithinChatRange(speakerPos, listener)) return;
+      appendChat({
+        name: packet.name,
+        text: packet.text,
+        isSelf: false,
+        distance: chatDistance(speakerPos, listener),
+        receivedAt: Date.now(),
+      });
+      rendererRef.current?.showChatBubble(packet.entityId, packet.text, Date.now() + GAME_CONFIG.chat.bubbleDurationMs);
+    };
+    return () => {
+      prediction.multiTab.onChatMessage = undefined;
+    };
+  }, [prediction, playerId, appendChat]);
+
+  const handleSendChat = useCallback((text: string) => {
+    if (!isChatEnabledRef.current) return;
+    const nowMs = Date.now();
+    if (nowMs - lastChatSentAt.current < GAME_CONFIG.chat.minSendIntervalMs) return;
+    const position = predictionRef.current.localEntities.get(playerId)?.position;
+    if (!position) return;
+    const packet = predictionRef.current.multiTab.broadcastChat(text, position.x, position.y);
+    if (!packet) return;
+    lastChatSentAt.current = nowMs;
+    appendChat({ name: packet.name, text: packet.text, isSelf: true, distance: 0, receivedAt: nowMs });
+    rendererRef.current?.showChatBubble(playerId, packet.text, nowMs + GAME_CONFIG.chat.bubbleDurationMs);
+  }, [playerId, appendChat]);
+
+  const toggleChat = useCallback(() => {
+    const next = !isChatEnabledRef.current;
+    isChatEnabledRef.current = next;
+    setIsChatEnabled(next);
+    if (!next) rendererRef.current?.clearChatBubbles();
+    appendChat({
+      name: '',
+      text: next ? 'Proximity chat enabled.' : 'Proximity chat disabled.',
+      isSelf: false,
+      distance: 0,
+      receivedAt: Date.now(),
+      isSystem: true,
+    });
+  }, [appendChat]);
+  const toggleChatRef = useRef(toggleChat);
+  toggleChatRef.current = toggleChat;
 
   useEffect(() => {
     prediction.onCommandRejected = (reason) => {
@@ -153,6 +222,14 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
     setNow(currentTime);
     setCommittedEvents([...predictionRef.current.committedEvents]);
     setPacketHistory([...predictionRef.current.packetHistory]);
+    if (player.position) {
+      let nearby = 0;
+      for (const peer of predictionRef.current.multiTab.peers.values()) {
+        const pos = predictionRef.current.localEntities.get(peer.entityId)?.position;
+        if (pos && isWithinChatRange(pos, player.position, CHAT_PROXIMITY_RADIUS)) nearby++;
+      }
+      setNearbyChatCount(nearby);
+    }
     setOnlinePeers(Array.from(predictionRef.current.multiTab.peers.values(), (peer) => ({
       id: peer.entityId,
       name: peer.name,
@@ -454,6 +531,18 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Avoid hotkeys when typing in input/select
       if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'SELECT') {
+        return;
+      }
+
+      // Proximity chat: Enter focuses the chat box, C toggles chat on/off
+      if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+        e.preventDefault();
+        keysHeld.current.clear();
+        setChatFocusRequest((n) => n + 1);
+        return;
+      }
+      if (e.code === 'KeyC' && !e.ctrlKey && !e.metaKey) {
+        toggleChatRef.current();
         return;
       }
 
@@ -789,6 +878,15 @@ export const GameView: React.FC<GameViewProps> = ({ onReturnToTitle }) => {
             {craftNotification}
           </div>
         )}
+
+        <ProximityChat
+          enabled={isChatEnabled}
+          messages={chatMessages}
+          nearbyCount={nearbyChatCount}
+          focusRequest={chatFocusRequest}
+          onToggle={toggleChat}
+          onSend={handleSendChat}
+        />
 
         {/* Floating Quick Action Dock (Bottom Right) */}
         <div className="absolute bottom-4 right-4 flex items-center gap-2 z-20 pointer-events-auto">

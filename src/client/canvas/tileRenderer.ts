@@ -72,6 +72,7 @@ export class TileRenderer {
   private readonly scheduledFeedback: ScheduledFeedback[] = [];
   private readonly activeCraftEffects: ActiveCraftEffect[] = [];
   private readonly nodeStrikeBurstGate = new Map<string, number>();
+  private readonly chatBubbles = new Map<number, { text: string; expiresAt: number; createdAt: number }>();
   private nextTextId = 1;
   private nextFxId = 1;
   public onCraftComplete?: (text: string) => void;
@@ -150,6 +151,15 @@ export class TileRenderer {
     this.canvas.width = width;
     this.canvas.height = height;
     this.ctx.imageSmoothingEnabled = false;
+  }
+
+  /** Show a speech bubble above an entity's head until `expiresAt` (epoch ms). */
+  public showChatBubble(entityId: number, text: string, expiresAt: number) {
+    this.chatBubbles.set(entityId, { text, expiresAt, createdAt: Date.now() });
+  }
+
+  public clearChatBubbles() {
+    this.chatBubbles.clear();
   }
 
   public addCameraTrauma(amount: number) {
@@ -500,7 +510,10 @@ export class TileRenderer {
     // 7. Render Typed Pixel Particles (Debris, Smoke, Sparks, Dust, Embers, Shards, Steam)
     this.latencyMasks.renderParticles(ctx);
 
-    // 8. Render Floating Combat Text
+    // 8. Render Proximity Chat Speech Bubbles
+    this.renderChatBubbles(entities, now);
+
+    // 9. Render Floating Combat Text
     this.renderFloatingText();
 
     ctx.restore();
@@ -1299,6 +1312,85 @@ export class TileRenderer {
         ctx.restore();
       }
     }
+  }
+
+  private wrapChatText(text: string, maxWidth: number, maxLines: number): string[] {
+    const ctx = this.ctx;
+    const lines: string[] = [];
+    let line = '';
+    for (const word of text.split(' ')) {
+      let candidate = line ? `${line} ${word}` : word;
+      // Hard-break words that are wider than the bubble on their own.
+      while (ctx.measureText(candidate).width > maxWidth && !line && candidate.length > 1) {
+        let cut = candidate.length - 1;
+        while (cut > 1 && ctx.measureText(candidate.slice(0, cut)).width > maxWidth) cut--;
+        lines.push(candidate.slice(0, cut));
+        candidate = candidate.slice(cut);
+      }
+      if (line && ctx.measureText(candidate).width > maxWidth) {
+        lines.push(line);
+        line = word;
+      } else {
+        line = candidate;
+      }
+    }
+    if (line) lines.push(line);
+    if (lines.length > maxLines) {
+      const kept = lines.slice(0, maxLines);
+      kept[maxLines - 1] = `${kept[maxLines - 1].slice(0, -1)}…`;
+      return kept;
+    }
+    return lines;
+  }
+
+  private renderChatBubbles(entities: Entity[], now: number) {
+    if (this.chatBubbles.size === 0) return;
+    const ctx = this.ctx;
+    const byId = new Map(entities.map((ent) => [ent.id, ent]));
+    ctx.save();
+    ctx.font = '5px "Press Start 2P"';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+
+    for (const [entityId, bubble] of this.chatBubbles) {
+      const ent = byId.get(entityId);
+      if (now >= bubble.expiresAt || !ent?.position) {
+        if (now >= bubble.expiresAt) this.chatBubbles.delete(entityId);
+        continue;
+      }
+      const mask = this.latencyMasks.getEntityVisualMaskState(ent);
+      const anchorX = Math.round(mask.visualX * TILE_SIZE + 16);
+      const anchorY = Math.round(mask.visualY * TILE_SIZE) - 7; // just above the name tag
+
+      const lineHeight = 7;
+      const padding = 3;
+      const lines = this.wrapChatText(bubble.text, 84, 4);
+      const textWidth = Math.max(...lines.map((l) => ctx.measureText(l).width));
+      const boxW = Math.ceil(textWidth) + padding * 2;
+      const boxH = lines.length * lineHeight + padding * 2 - 2;
+      const boxX = anchorX - Math.round(boxW / 2);
+      const boxY = anchorY - boxH - 4;
+
+      const fadeIn = Math.min(1, (now - bubble.createdAt) / 120);
+      const fadeOut = Math.min(1, (bubble.expiresAt - now) / 400);
+      ctx.globalAlpha = Math.max(0, Math.min(fadeIn, fadeOut));
+
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(boxX + 1, boxY + 1, boxW, boxH);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(boxX, boxY, boxW, boxH);
+      // Tail
+      ctx.fillRect(anchorX - 2, boxY + boxH, 4, 2);
+      ctx.fillRect(anchorX - 1, boxY + boxH + 2, 2, 2);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+
+      ctx.fillStyle = '#0f172a';
+      lines.forEach((l, i) => ctx.fillText(l, anchorX, boxY + padding + i * lineHeight));
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1.0;
   }
 
   private renderFloatingText() {

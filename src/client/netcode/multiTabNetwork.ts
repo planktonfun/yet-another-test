@@ -8,6 +8,18 @@ import { type ClientCommand, type ServerEvent } from '../../shared/protocol/sche
 import { encodeCommand, decodeCommand, encodeEvent, decodeEvent } from '../../shared/protocol/protobufCodec.ts';
 import { type Entity } from '../../shared/ecs/types.ts';
 import { GAME_CONFIG } from '../../config/game.config.ts';
+import { sanitizeChatText } from '../../shared/domain/chat.ts';
+
+export interface ChatPacket {
+  tabId: string;
+  entityId: number;
+  name: string;
+  text: string;
+  /** Speaker tile position at send time (fallback when the entity isn't known locally). */
+  x: number;
+  y: number;
+  sentAt: number;
+}
 
 export interface MultiTabPeer {
   tabId: string;
@@ -38,7 +50,8 @@ export type MultiTabMessage =
     }
   | { type: 'bot_spawn_request'; msgId: string; tabId: string; entity: Entity }
   | { type: 'bot_spawn'; msgId: string; tabId: string; entity: Entity }
-  | { type: 'peer_directory'; msgId: string; tabId: string; peers: string[] };
+  | { type: 'peer_directory'; msgId: string; tabId: string; peers: string[] }
+  | { type: 'chat'; msgId: string; tabId: string; entityId: number; name: string; text: string; x: number; y: number; sentAt: number };
 
 export type DistributiveOmit<T, K extends keyof any> = T extends any ? Omit<T, K> : never;
 
@@ -82,6 +95,8 @@ export class MultiTabNetwork {
   public onBotSpawn?: (entity: Entity) => void;
   public onInternetStatusChange?: (status: InternetStatus) => void;
   public onOnlinePlayerCountChange?: (count: number) => void;
+  /** Raw (unfiltered) chat packets from other players. Proximity filtering is up to the listener. */
+  public onChatMessage?: (packet: ChatPacket) => void;
 
   private heartbeatInterval: ReturnType<typeof setInterval> | null = null;
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -635,6 +650,22 @@ export class MultiTabNetwork {
     }
   }
 
+  public broadcastChat(text: string, x: number, y: number): ChatPacket | null {
+    const clean = sanitizeChatText(text);
+    if (!clean || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const packet: ChatPacket = {
+      tabId: this.tabId,
+      entityId: this.localEntityId,
+      name: this.localName,
+      text: clean,
+      x,
+      y,
+      sentAt: Date.now(),
+    };
+    this.broadcastEverywhere(this.createMessage<MultiTabMessage>({ type: 'chat', ...packet }));
+    return packet;
+  }
+
   public toggleInternet() {
     if (this.internetStatus === 'online' || this.internetStatus === 'connecting') {
       this.setInternetStatus('disabled');
@@ -765,6 +796,23 @@ export class MultiTabNetwork {
           this.onBotSpawn?.(msg.entity);
         }
         break;
+
+      case 'chat': {
+        const text = sanitizeChatText(msg.text);
+        if (!text || !Number.isFinite(msg.x) || !Number.isFinite(msg.y)) break;
+        const peer = this.peers.get(msg.tabId);
+        this.onChatMessage?.({
+          tabId: msg.tabId,
+          // Trust the identity we already know for this tab over what the packet claims.
+          entityId: peer?.entityId ?? msg.entityId,
+          name: peer?.name ?? (typeof msg.name === 'string' ? msg.name.slice(0, 32) : 'Unknown'),
+          text,
+          x: msg.x,
+          y: msg.y,
+          sentAt: typeof msg.sentAt === 'number' ? msg.sentAt : Date.now(),
+        });
+        break;
+      }
 
       case 'peer_directory':
         if (Array.isArray(msg.peers)) {
