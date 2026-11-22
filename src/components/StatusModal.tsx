@@ -57,8 +57,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                   <div>Tab : Timeline Inspector</div>
                   <div>M : Mute Synth Audio</div>
                   <div>Esc / P : Pause / Resume</div>
-                  <div>Enter : Talk (Proximity)</div>
-                  <div>C : Toggle Proximity Chat</div>
+                  <div>V : Proximity Voice Chat</div>
                 </div>
               </div>
 

@@ -30,7 +30,6 @@ const MESSAGE_TYPES = new Set([
   'sync_snapshot',
   'bot_spawn_request',
   'bot_spawn',
-  'chat',
 ]);
 const CLASS_TYPES = new Set(['mage', 'knight', 'ranger', 'artisan']);
 
@@ -186,12 +185,6 @@ export function attachOnlineRelay(server: HttpServer) {
         ...(message.classType !== undefined ? { classType: identity.classType } : {}),
       };
 
-      if (message.type === 'chat') {
-        const text = typeof message.text === 'string' ? message.text.trim() : '';
-        if (!text || text.length > 240 || !Number.isFinite(message.x) || !Number.isFinite(message.y)) return;
-        broadcast({ ...relayedMessage, entityId: identity.entityId, name: identity.name, text }, socket);
-        return;
-      }
       if (message.type === 'goodbye') {
         removeSession(socket);
         socket.close(1000, 'Player left the realm');

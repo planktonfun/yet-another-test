@@ -72,8 +72,11 @@ export class TileRenderer {
   private readonly scheduledFeedback: ScheduledFeedback[] = [];
   private readonly activeCraftEffects: ActiveCraftEffect[] = [];
   private readonly nodeStrikeBurstGate = new Map<string, number>();
-  private readonly chatBubbles = new Map<number, { text: string; expiresAt: number; createdAt: number }>();
   private nextTextId = 1;
+  /** Entities currently talking in proximity voice (draws a speaker icon over their head). */
+  public speakingEntityIds: Set<number> = new Set();
+  /** When > 0, draws the local player's voice hearing radius (in tiles). */
+  public voiceRadiusTiles = 0;
   private nextFxId = 1;
   public onCraftComplete?: (text: string) => void;
   public onLootPickup?: (collectorEntityId: number) => void;
@@ -151,15 +154,6 @@ export class TileRenderer {
     this.canvas.width = width;
     this.canvas.height = height;
     this.ctx.imageSmoothingEnabled = false;
-  }
-
-  /** Show a speech bubble above an entity's head until `expiresAt` (epoch ms). */
-  public showChatBubble(entityId: number, text: string, expiresAt: number) {
-    this.chatBubbles.set(entityId, { text, expiresAt, createdAt: Date.now() });
-  }
-
-  public clearChatBubbles() {
-    this.chatBubbles.clear();
   }
 
   public addCameraTrauma(amount: number) {
@@ -485,6 +479,9 @@ export class TileRenderer {
     this.latencyMasks.renderDroppedRagdollProps(ctx);
     this.latencyMasks.renderPortals(ctx);
 
+    // 4d. Proximity voice hearing radius around the local player
+    this.renderVoiceRadius(player);
+
     // 5. Render Entities (sorted by Y for correct 2.5D depth)
     const sortedEntities = [...entities].sort((a, b) => {
       const ay = a.position ? a.position.y : 0;
@@ -510,10 +507,10 @@ export class TileRenderer {
     // 7. Render Typed Pixel Particles (Debris, Smoke, Sparks, Dust, Embers, Shards, Steam)
     this.latencyMasks.renderParticles(ctx);
 
-    // 8. Render Proximity Chat Speech Bubbles
-    this.renderChatBubbles(entities, now);
+    // 7b. Proximity voice "speaking" indicators
+    this.renderSpeakingIndicators(entities, now);
 
-    // 9. Render Floating Combat Text
+    // 8. Render Floating Combat Text
     this.renderFloatingText();
 
     ctx.restore();
@@ -1314,83 +1311,57 @@ export class TileRenderer {
     }
   }
 
-  private wrapChatText(text: string, maxWidth: number, maxLines: number): string[] {
+  private renderVoiceRadius(player: Entity | undefined) {
+    if (this.voiceRadiusTiles <= 0 || !player?.position) return;
     const ctx = this.ctx;
-    const lines: string[] = [];
-    let line = '';
-    for (const word of text.split(' ')) {
-      let candidate = line ? `${line} ${word}` : word;
-      // Hard-break words that are wider than the bubble on their own.
-      while (ctx.measureText(candidate).width > maxWidth && !line && candidate.length > 1) {
-        let cut = candidate.length - 1;
-        while (cut > 1 && ctx.measureText(candidate.slice(0, cut)).width > maxWidth) cut--;
-        lines.push(candidate.slice(0, cut));
-        candidate = candidate.slice(cut);
-      }
-      if (line && ctx.measureText(candidate).width > maxWidth) {
-        lines.push(line);
-        line = word;
-      } else {
-        line = candidate;
-      }
-    }
-    if (line) lines.push(line);
-    if (lines.length > maxLines) {
-      const kept = lines.slice(0, maxLines);
-      kept[maxLines - 1] = `${kept[maxLines - 1].slice(0, -1)}…`;
-      return kept;
-    }
-    return lines;
+    const mask = this.latencyMasks.getEntityVisualMaskState(player);
+    const cx = mask.visualX * TILE_SIZE + 16;
+    const cy = mask.visualY * TILE_SIZE + 16;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(52, 211, 153, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, this.voiceRadiusTiles * TILE_SIZE, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
-  private renderChatBubbles(entities: Entity[], now: number) {
-    if (this.chatBubbles.size === 0) return;
+  private renderSpeakingIndicators(entities: Entity[], now: number) {
+    if (this.speakingEntityIds.size === 0) return;
     const ctx = this.ctx;
-    const byId = new Map(entities.map((ent) => [ent.id, ent]));
     ctx.save();
-    ctx.font = '5px "Press Start 2P"';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-
-    for (const [entityId, bubble] of this.chatBubbles) {
-      const ent = byId.get(entityId);
-      if (now >= bubble.expiresAt || !ent?.position) {
-        if (now >= bubble.expiresAt) this.chatBubbles.delete(entityId);
-        continue;
-      }
+    for (const ent of entities) {
+      if (!ent.position || !this.speakingEntityIds.has(ent.id)) continue;
       const mask = this.latencyMasks.getEntityVisualMaskState(ent);
-      const anchorX = Math.round(mask.visualX * TILE_SIZE + 16);
-      const anchorY = Math.round(mask.visualY * TILE_SIZE) - 7; // just above the name tag
-
-      const lineHeight = 7;
-      const padding = 3;
-      const lines = this.wrapChatText(bubble.text, 84, 4);
-      const textWidth = Math.max(...lines.map((l) => ctx.measureText(l).width));
-      const boxW = Math.ceil(textWidth) + padding * 2;
-      const boxH = lines.length * lineHeight + padding * 2 - 2;
-      const boxX = anchorX - Math.round(boxW / 2);
-      const boxY = anchorY - boxH - 4;
-
-      const fadeIn = Math.min(1, (now - bubble.createdAt) / 120);
-      const fadeOut = Math.min(1, (bubble.expiresAt - now) / 400);
-      ctx.globalAlpha = Math.max(0, Math.min(fadeIn, fadeOut));
-
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
-      ctx.fillRect(boxX + 1, boxY + 1, boxW, boxH);
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(boxX, boxY, boxW, boxH);
-      // Tail
-      ctx.fillRect(anchorX - 2, boxY + boxH, 4, 2);
-      ctx.fillRect(anchorX - 1, boxY + boxH + 2, 2, 2);
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
-
+      // Centered just above the name tag.
+      const x = Math.round(mask.visualX * TILE_SIZE + 16);
+      const y = Math.round(mask.visualY * TILE_SIZE) - 14;
+      // Speaker body
       ctx.fillStyle = '#0f172a';
-      lines.forEach((l, i) => ctx.fillText(l, anchorX, boxY + padding + i * lineHeight));
+      ctx.fillRect(x - 6, y - 1, 6, 6);
+      ctx.fillStyle = '#34d399';
+      ctx.fillRect(x - 5, y + 1, 2, 2);
+      ctx.beginPath();
+      ctx.moveTo(x - 3, y + 1);
+      ctx.lineTo(x, y - 2);
+      ctx.lineTo(x, y + 6);
+      ctx.lineTo(x - 3, y + 3);
+      ctx.closePath();
+      ctx.fill();
+      // Pulsing sound waves
+      const phase = (now / 140) % 3;
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 2; i++) {
+        ctx.globalAlpha = phase > i ? 1 : 0.35;
+        ctx.beginPath();
+        ctx.arc(x + 1, y + 2, 3 + i * 3, -Math.PI / 3, Math.PI / 3);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
     }
     ctx.restore();
-    ctx.globalAlpha = 1.0;
   }
 
   private renderFloatingText() {
