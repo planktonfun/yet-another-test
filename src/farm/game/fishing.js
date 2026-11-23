@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { FISH, ITEMS, ENERGY_COST } from './data.js';
 import { buildBobber } from './models.js';
+import { CMD } from '../sim/rules.js';
 
 export class Fishing {
   constructor(app) {
@@ -43,7 +44,7 @@ export class Fishing {
     this.state = 'cast';
     p.holdRod = true;
     p.startAction('rod', () => {
-      farm.spendEnergy(ENERGY_COST.rod);
+      if (!farm.act({ type: CMD.CAST }).ok) { this.end('reel'); return; }
       this.from.set(p.pos.x + dx * 0.4, 1.2, p.pos.z + dz * 0.4);
       this.target.set(hit[0] + 0.5 + (Math.random() - 0.5) * 0.4, 0.06, hit[1] + 0.5 + (Math.random() - 0.5) * 0.4);
       this.t = 0;
@@ -120,13 +121,11 @@ export class Fishing {
   catch() {
     const app = this.app, farm = app.farm;
     const id = this.fish.id;
-    farm.add(id, 1);
-    farm.stats.fish++;
+    farm.act({ type: CMD.CATCH, item: id }, { quiet: true });
     app.sound.play('catch');
     app.haptic('success');
     app.fx.emit(this.bobber.position.x, 0.3, this.bobber.position.z, { n: 16, colors: ['#ffffff', '#9fd3f2', ITEMS[id].color], speed: 1.5, up: 3, life: 0.7, size: 0.12 });
     app.ui.catchCard(id);
-    farm.checkGoals();
     this.end('caught');
   }
 

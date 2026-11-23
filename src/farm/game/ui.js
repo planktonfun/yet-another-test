@@ -7,6 +7,7 @@
 import { icon } from './icons.js';
 import { CROPS, ITEMS, SEASONS, TOOLS, TOOL_NAMES, UPGRADES, BUILD, RECIPES, GOALS, PLACEABLES, CROP_IDS } from './data.js';
 import { el, formatGold, formatClock } from './util.js';
+import { outfitFor } from './farmers.js';
 
 const TOOL_ICON = { hoe: 'hoe', can: 'can', axe: 'axe', pick: 'pick', rod: 'rod', seeds: 'seeds', place: 'place' };
 const W_ICON = { sun: 'sun', rain: 'rain', snow: 'snow' };
@@ -38,6 +39,7 @@ export class UI {
         <button class="rbtn bag-btn" aria-label="Backpack">${icon('bag')}</button>
         <button class="rbtn menu-btn" aria-label="Menu">${icon('menu')}</button>
         <div class="gold-pill"><span>${icon('coin')}</span><b class="gold-val">0</b></div>
+        <button class="farm-pill hidden" aria-label="Farm and friends"><span>${icon('people')}</span><b class="farm-count">1</b></button>
       </div>
       <div class="toasts"></div>
       <div class="bite hidden">!</div>
@@ -69,6 +71,7 @@ export class UI {
     });
     this.q('.bag-btn').addEventListener('click', () => { this.tap(); this.app.openBag(); });
     this.q('.menu-btn').addEventListener('click', () => { this.tap(); this.app.openMenu(); });
+    this.q('.farm-pill').addEventListener('click', () => { this.tap(); this.open('farm'); });
     const ab = this.actionBtn;
     ab.addEventListener('pointerdown', (e) => { e.preventDefault(); ab.classList.add('down'); this.app.actionDown(true); });
     const up = () => { ab.classList.remove('down'); this.app.actionDown(false); };
@@ -91,6 +94,11 @@ export class UI {
     root.append(this.fadeEl);
     this.loadingEl = el('div', 'loading', `<div class="logo">${logo()}</div><div class="spinner"></div>`);
     root.append(this.loadingEl);
+    this.sleepEl = el('div', 'sleep-wait hidden');
+    root.append(this.sleepEl);
+    this.sleepEl.addEventListener('click', (e) => {
+      if (e.target.closest('[data-s="up"]')) { this.tap(); this.app.getUp(); }
+    });
   }
 
   tap() { this.app.sound.play('tap'); this.app.haptic('tick'); }
@@ -103,7 +111,11 @@ export class UI {
       <div class="logo big">${logo()}</div>
       <div class="title-buttons">
         <button class="btn big green" data-t="play">${icon('play')}<span>${hasSave ? 'Continue' : 'Start Farming'}</span></button>
-        ${hasSave ? `<button class="btn mid" data-t="new"><span>New Farm</span></button>` : ''}
+        <div class="title-row">
+          ${hasSave ? `<button class="btn mid" data-t="new"><span>New Farm</span></button>` : ''}
+          <button class="btn mid" data-t="join">${icon('people')}<span>Join a Friend</span></button>
+        </div>
+        <div class="title-code">${icon('link')}<span>Your farm code <b>${this.app.profile.farmCode}</b></span></div>
       </div>
       <div class="title-corner">
         <button class="rbtn" data-t="settings">${icon('gear')}</button>
@@ -117,6 +129,7 @@ export class UI {
       const t = b.dataset.t;
       if (t === 'play') this.app.startPlay(false);
       else if (t === 'new') this.confirm('Start a new farm?', 'Your current farm will be replaced.', () => this.app.startPlay(true), 'New Farm');
+      else if (t === 'join') this.open('join');
       else if (t === 'settings') this.open('settings');
       else if (t === 'help') this.open('help');
     };
@@ -335,12 +348,30 @@ export class UI {
         title = 'Menu'; ic = 'menu';
         body = `<div class="menu-list">
           <button class="btn big green" data-a="close">${icon('play')}<span>Resume</span></button>
+          <button class="btn big" data-a="goto" data-v="farm">${icon('people')}<span>Farm &amp; Friends</span></button>
           <button class="btn big" data-a="goto" data-v="goals">${icon('star')}<span>Goals</span></button>
           <button class="btn big" data-a="goto" data-v="board">${icon('trophy')}<span>Top Farms</span></button>
           <button class="btn big" data-a="goto" data-v="settings">${icon('gear')}<span>Settings</span></button>
           <button class="btn big" data-a="goto" data-v="help">${icon('info')}<span>How to Play</span></button>
-          <button class="btn big brown" data-a="quit">${icon('bed')}<span>Save &amp; Quit</span></button>
+          ${this.app.visiting
+            ? `<button class="btn big brown" data-a="leave">${icon('leave')}<span>Leave Farm</span></button>`
+            : `<button class="btn big brown" data-a="quit">${icon('bed')}<span>Save &amp; Quit</span></button>`}
         </div>`;
+        break;
+      }
+      case 'farm': {
+        title = 'Farm & Friends'; ic = 'people';
+        body = this.farmBody();
+        break;
+      }
+      case 'join': {
+        title = 'Join a Friend'; ic = 'people';
+        const prof = this.app.profile;
+        body = `<div class="say">${icon('link')}<span>Ask your friend for their farm code (Menu → Farm &amp; Friends) and keep their game open.</span></div>
+          <label class="field"><span>Farm code</span><input class="in-code" type="text" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC234" value="${escapeHtml(P.opts.code || '')}"></label>
+          <label class="field"><span>Your name</span><input class="in-name" type="text" maxlength="14" autocomplete="off" spellcheck="false" value="${escapeHtml(prof.name)}"></label>
+          <div class="empty-note">Your own farm stays saved while you visit.</div>`;
+        foot = `<button class="btn big green wide" data-a="join">${icon('people')}<span>Join Farm</span></button>`;
         break;
       }
       case 'goals': {
@@ -413,6 +444,120 @@ export class UI {
     this.panels.querySelectorAll('input[type=range]').forEach((inp) => {
       inp.addEventListener('input', () => this.app.setSetting(inp.dataset.set, parseFloat(inp.value)));
     });
+    const code = this.panels.querySelector('.in-code');
+    if (code) code.addEventListener('input', () => { const v = code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (v !== code.value) code.value = v; });
+    this.lastSig = this.panelSig();
+  }
+
+  // A friend's action changed something this open panel shows: re-render it (debounced).
+  refreshSoon() {
+    if (!this.panel || this._refreshT) return;
+    this._refreshT = setTimeout(() => {
+      this._refreshT = null;
+      if (!this.panel || this.panels.querySelector('input:focus')) return;
+      if (this.panelSig() !== this.lastSig) this.rerender();
+    }, 250);
+  }
+
+  panelSig() {
+    const f = this.app.farm, s = this.app.session;
+    if (!s) return '';
+    const r = f.request;
+    return [f.gold, f.hearts, f.chickens.length, this.app.world.coopBuilt, r && r.done, f.binValue(), JSON.stringify(f.inv), JSON.stringify(f.tools), JSON.stringify(f.goals),
+      this.panel && this.panel.name === 'farm' ? JSON.stringify(s.farmers()) + s.net?.internetStatus : ''].join('|');
+  }
+
+  farmBody() {
+    const app = this.app, s = app.session;
+    const list = s.farmers();
+    const host = list.find((f) => f.host && f.online);
+    const status = s.net ? s.net.internetStatus : 'offline';
+    let h = '';
+    if (app.visiting) {
+      h += `<div class="code-card"><small>Visiting</small><b>${escapeHtml(host ? host.name : 'a friend')}'s farm</b><span class="chip">${icon('link')}${app.visiting}</span></div>`;
+    } else {
+      h += `<div class="code-card"><small>Your farm code</small><b class="big-code">${app.profile.farmCode}</b><span>Friends pick <em>Join a Friend</em> on the title screen and enter this code.</span></div>`;
+      if (status !== 'online') h += `<div class="say warn">${icon('people')}<span>${status === 'connecting' ? 'Connecting to the co-op service…' : "Can't reach the co-op service right now — friends on other devices can join once it reconnects."}</span></div>`;
+    }
+    const hostId = s.net ? s.net.leaderEntityId() : s.localId;
+    const shirt = (id) => (id === hostId ? app.cfg.colors : outfitFor(id)).shirt;
+    h += list.map((f) => `<div class="row slim farmer ${f.online ? '' : 'away'}" style="border-left: 12px solid ${shirt(f.id)}"><span class="r-icon">${icon('people')}</span>
+      <div class="r-main"><b>${escapeHtml(f.name)}${f.me ? ' <em>(you)</em>' : ''}</b><small>${f.online ? (f.sleeping ? 'In bed' : 'Farming now') : 'Away'}</small></div>
+      ${f.host ? `<span class="chip gold">${icon('star')}Host</span>` : ''}</div>`).join('');
+    h += `<div class="set-row name-row"><span>Name</span><input class="in-name" type="text" maxlength="14" autocomplete="off" spellcheck="false" value="${escapeHtml(app.profile.name)}"><button class="btn small green" data-a="rename">Save</button></div>`;
+    if (app.visiting) h += `<button class="btn big brown wide" data-a="leave">${icon('leave')}<span>Leave Farm</span></button>`;
+    return h;
+  }
+
+  submitJoin() {
+    const code = this.panels.querySelector('.in-code');
+    const name = this.panels.querySelector('.in-name');
+    if (!code) return;
+    const v = code.value;
+    this.close(true);
+    this.app.joinFarm(v, name ? name.value : '');
+  }
+
+  /** HUD pill: how many farmers are here (shown once co-op is running). */
+  updatePeers() {
+    const s = this.app.session;
+    const pill = this.q('.farm-pill');
+    const on = !!(s && s.net) && this.app.state === 'play';
+    pill.classList.toggle('hidden', !on);
+    if (on) {
+      const n = 1 + s.net.peers.size;
+      pill.querySelector('.farm-count').textContent = String(n);
+      pill.classList.toggle('offline', s.net.internetStatus !== 'online' && n === 1);
+    }
+    if (this.panel && this.panel.name === 'farm') this.refreshSoon();
+  }
+
+  alert(title, msg) {
+    this.closeConfirm();
+    const box = el('div', 'confirm-wrap', `<div class="confirm"><b>${title}</b>${msg ? `<p>${msg}</p>` : ''}
+      <div class="c-btns"><button class="btn mid green" data-c="ok">OK</button></div></div>`);
+    box.addEventListener('click', (e) => {
+      if (!e.target.closest('[data-c]') && e.target !== box) return;
+      this.tap();
+      this.closeConfirm();
+    });
+    this.root.append(box);
+    this.confirmBox = box;
+    this.app.onPanel(true);
+  }
+
+  showConnecting(code) {
+    this.hideConnecting();
+    const box = el('div', 'confirm-wrap connecting', `<div class="confirm"><div class="spinner small"></div><b>Joining farm ${code}…</b><p>Looking for your friend's farm.</p>
+      <div class="c-btns"><button class="btn mid" data-c="cancel">Cancel</button></div></div>`);
+    box.addEventListener('click', (e) => {
+      if (!e.target.closest('[data-c]')) return;
+      this.tap();
+      this.app.cancelJoin();
+    });
+    this.root.append(box);
+    this.connectingEl = box;
+  }
+
+  hideConnecting() {
+    if (this.connectingEl) { this.connectingEl.remove(); this.connectingEl = null; }
+  }
+
+  /** While you sleep and others are still up: who the night is waiting for. */
+  showSleepWait(names) {
+    if (!names) {
+      if (!this.sleepEl.classList.contains('hidden')) this.sleepEl.classList.add('hidden');
+      this._sleepKey = '';
+      return;
+    }
+    const key = names.join(',');
+    if (this._sleepKey === key) return;
+    this._sleepKey = key;
+    const who = names.length > 2 ? `${names.slice(0, 2).map(escapeHtml).join(', ')} and ${names.length - 2} more` : names.map(escapeHtml).join(' and ');
+    this.sleepEl.innerHTML = `<div class="sw-card"><span class="sw-icon">${icon('bed')}</span><b>Zzz… sweet dreams</b>
+      <p>The night begins when everyone is in bed. Waiting for <em>${who}</em>.</p>
+      <button class="btn mid" data-s="up">${icon('sun')}<span>Get up</span></button></div>`;
+    this.sleepEl.classList.remove('hidden');
   }
 
   rerender() {
@@ -554,6 +699,9 @@ export class UI {
       case 'tab': this.panel.tab = v; this.panel.scroll = 0; this.render(); return;
       case 'goto': this.open(v); return;
       case 'quit': app.quitToTitle(); return;
+      case 'leave': this.confirm('Leave this farm?', 'You will go back to your own farm. Your things here stay on this farm for next time.', () => app.leaveFarm(), 'Leave'); return;
+      case 'join': this.submitJoin(); return;
+      case 'rename': { const inp = this.panels.querySelector('.in-name'); if (inp) app.rename(inp.value); this.rerender(); return; }
       case 'seed': farm.buySeed(v, n); break;
       case 'upgrade': farm.buyUpgrade(v); break;
       case 'build': farm.buy(v); break;

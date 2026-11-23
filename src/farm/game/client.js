@@ -19,7 +19,7 @@ import {
 import { minutesAt, maxEnergy } from '../sim/state.js';
 
 /** Failures that need no message: the swing simply hits nothing. */
-const QUIET = new Set(['Nothing to hoe', 'Nothing to water', 'Nothing to chop', 'Nothing to break', 'Nothing ripe here', 'Sleeping']);
+const QUIET = new Set(['Nothing to hoe', 'Nothing to water', 'Nothing to chop', 'Nothing to break', 'Nothing ripe here', 'Sleeping', 'Already awake', 'Already in bed']);
 const TILE_CMDS = new Set([CMD.HOE, CMD.WATER, CMD.AXE, CMD.PICK, CMD.PLANT, CMD.PLACE, CMD.HARVEST, CMD.HONEY, CMD.EGG, CMD.PET]);
 const NOBODY = { name: '', inv: {}, energy: 0, water: 0, sleeping: false, x: 0, z: 0, face: 0 };
 

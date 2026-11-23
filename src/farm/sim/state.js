@@ -133,6 +133,18 @@ export function loadSave(cfg, d, now) {
   return s;
 }
 
+/** Converts a save from the single-player version of the game into a farm this farmer owns. */
+export function fromSinglePlayerSave(d, farmerId, name) {
+  if (!d || d.v !== 1) return null;
+  return {
+    v: 2, day: d.day, weather: d.weather, dayStartedAt: 0, minutesAtStart: d.time,
+    gold: d.gold, earned: d.earned, hearts: d.hearts, request: d.request, tools: d.tools,
+    stats: d.stats, goals: d.goals, chickens: d.chickens, eggs: d.eggs, bin: d.bin,
+    players: { [farmerId]: { name, inv: d.inv, energy: d.energy, water: d.water, sleeping: false, x: 0, z: 0, face: 0 } },
+    world: d.world, lastEventId: 0,
+  };
+}
+
 export function deserializeState(cfg, d, now) {
   const s = createFarmState(cfg, now);
   if (!d || d.v !== 2) return s;

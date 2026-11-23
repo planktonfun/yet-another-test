@@ -24,7 +24,13 @@ export class Input {
     this.handlers = [];
     const on = (t, ev, fn, o) => { t.addEventListener(ev, fn, o); this.handlers.push([t, ev, fn, o]); };
 
+    // typing a name or a farm code must not walk the farmer around
+    const typing = (e) => {
+      const t = e.target;
+      return !!t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && t.type !== 'range'));
+    };
     on(window, 'keydown', (e) => {
+      if (typing(e)) { if (e.code === 'Escape' || e.code === 'Enter') opts.onKey(e.code, e); return; }
       if (e.repeat && !MOVE[e.code]) return;
       if (MOVE[e.code] || ACTION_KEYS.has(e.code) || e.code === 'Tab') e.preventDefault();
       this.keys.add(e.code);

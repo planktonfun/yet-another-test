@@ -330,6 +330,8 @@ export class FarmSession {
     };
 
     net.onPeerChange = (_count, peers) => {
+      // a farmhand still waiting for the farm asks as soon as anyone who can lead shows up
+      if (!this.ready && !this.isAuthority && peers.some((p) => p.canLead !== false)) net.requestSync();
       const live = new Set(peers.map((p) => p.entityId));
       for (const id of this.avatars.keys()) if (!live.has(id)) this.avatars.delete(id);
       for (const p of peers) {
@@ -500,6 +502,23 @@ export class FarmSession {
         this.onState?.();
       }
     }
+  }
+
+  /** Host / offline: replace the whole farm (a new farm, or the editor rebuilt the layout). */
+  public replaceState(state: any) {
+    this.authority.load(state);
+    this.pending = [];
+    this.future.clear();
+    this.predicted = state;
+    if (!state.players[this.localId]) this.authority.execute({ type: CMD.JOIN, entityId: this.localId, text: this.name }, this.now());
+    this.onState?.();
+  }
+
+  /** Change this farmer's name (shown to everyone on the farm). */
+  public rename(name: string): ApplyResult {
+    this.name = String(name).slice(0, 16);
+    if (this.net) (this.net as { localName: string }).localName = this.name;
+    return this.send({ type: CMD.RENAME, text: this.name });
   }
 
   /** Host only, while nobody else is connected: freeze the clock (menus open). */
