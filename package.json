@@ -17,7 +17,7 @@
     "clean": "rm -rf dist server.js",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/shared/domain/map.test.ts src/shared/domain/voice.test.ts src/shared/ecs/ecs.test.ts src/server/onlineRelay.test.ts"
+    "test": "node --experimental-strip-types --test src/shared/domain/map.test.ts src/shared/domain/voice.test.ts src/shared/ecs/ecs.test.ts src/server/onlineRelay.test.ts src/farm/test/farm-netcode.test.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -30,6 +30,7 @@
     "protobufjs": "^8.8.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "three": "^0.160.0",
     "vite": "^8.3.0",
     "ws": "^8.22.2"
   },
