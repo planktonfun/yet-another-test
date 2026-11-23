@@ -1,8 +1,8 @@
-# Micro MMORPG Template
+# Sunpatch Acres — a co-op farming realm on the Micro MMORPG Template
 
-A plug-and-play retro pixel MMORPG you can make your own in minutes. Built with **commit-first event sourcing**, **optimistic client prediction**, **Protocol Buffers** netcode, and an **ECS with binary state serialization** — all rendered on a `<canvas>` with zero image assets and Web Audio synth SFX.
+A cozy three.js farming game that every player shares, built on the Micro MMORPG template: **commit-first event sourcing**, **optimistic client prediction**, **Protocol Buffers** netcode and an **ECS with binary state serialization**. Everyone who opens the game lands in the same realm and sees every other farmer till, water, plant, harvest, chop and mine as it happens.
 
-> Ships with a fully playable reference game, *Aetheria: Micro MMORPG Sandbox*. Run it, then re-skin it as your own.
+> This branch re-skins the template's reference game (*Aetheria*) into *Sunpatch Acres*, following [TEMPLATE_GUIDE.md](TEMPLATE_GUIDE.md): new domain data, farm commands added at the engine's extension points, and a three.js client in place of the 2D canvas client. The netcode transport (`MultiTabNetwork`, `EventStore`) is unchanged.
 
 ## Quick start
 
@@ -13,7 +13,7 @@ npm install        # add --legacy-peer-deps if your npm is strict about peers
 npm run dev        # → http://localhost:3000
 ```
 
-Walk with WASD / click, cast with 1–5, gather with E, forge/inventory/trader panels in the HUD. Press V (or the VOICE button) to join **proximity voice chat**: you hear other players louder the closer their character is, panned left/right, and not at all beyond `GAME_CONFIG.voice.proximityRadius` tiles. Voice needs a microphone, P2P online, and HTTPS (or localhost).
+Walk with WASD / arrows / the thumb-stick or tap a tile, work the tile in front with Space / E or the big button, pick tools with 1–5. Open a second tab (`?slot=b` keeps its settings separate) to farm alongside yourself in the same realm; add `?room=<name>` to start a separate realm.
 
 ## Make it yours
 
@@ -41,7 +41,7 @@ Deployments must run the Node process and allow WebSocket upgrades at `/realtime
 | `npm start` | Production server (static + WS relay) |
 | `npm run setup` | Interactive template customization |
 | `npm run typecheck` / `lint` | `tsc --noEmit` |
-| `npm test` | Node test runner (ECS, projector, relay, farm netcode) |
+| `npm test` | Node test runner (ECS, projector, relay, farming) |
 | `npm run build:astrocade` | Sunpatch Acres as an Astrocade multi-file game → `build/astrocade/` |
 
 ## Architecture
@@ -50,27 +50,19 @@ Deployments must run the Node process and allow WebSocket upgrades at `/realtime
 - **Optimistic prediction** — the client renders immediately and reconciles against server events (`src/client/netcode/predictionEngine.ts`).
 - **Protobuf wire format** — commands/events schema in `src/shared/protocol/schema.ts`, encoded in `protobufCodec.ts`; state snapshots use the ECS binary serializer (`src/shared/ecs/binarySerializer.ts`).
 - **Multiplayer** — local tabs sync over `BroadcastChannel`; remote players via PeerJS WebRTC P2P plus a WebSocket presence/relay at `/realtime` (`src/server/onlineRelay.ts`).
-- **Rendering** — procedural 16×20 sprites + tile renderer (`src/client/canvas/`); no binary assets.
+- **Rendering** — three.js with procedural low-poly models (`src/client/three/`); the template's 2D canvas renderer was replaced.
 
-## Second game: Sunpatch Acres (co-op farm)
+## How the farm uses the template
 
-`src/farm` is a cozy three.js farming game whose co-op runs on this template's netcode. Play it at
-`http://localhost:3000/farm.html` (`npm run dev`); open a second tab with `?slot=b`, pick
-**Join a Friend** and enter the first tab's farm code to farm together.
+- **Realm:** `PredictionEngine` creates `MultiTabNetwork`, which joins `GAME_CONFIG.netcode.defaultRoom` (`sunpatch-acres-v1`) — every player is in the same farm automatically; the leader's `StatelessServerEngine` is the authority.
+- **Domain** (`src/shared/domain`): the farm map (trees, rocks, weeds and branches are resource nodes that regrow; farmhouse, shipping bin, stall, well and workbench are workstations), crops, items with energy effects, recipes, and the realm calendar (`farming.ts`).
+- **Protocol** (`schema.ts`): `till` / `water` / `plant` / `harvest` / `ship` / `buy` commands and their `*_committed` events — no new wire fields.
+- **Engine** (`statelessEngine.ts`): validates farm commands against the projection and commits them as timed events (`startedAt` + `durationMs`), like `gather_committed`.
+- **Projector** (`projector.ts`): folds farm plots, the farmer's swing (`activeAction`, visible to everyone like `activeGather`), item effects and shipping payouts at dawn — pure functions of events and `now`.
+- **Prediction** (`predictionEngine.ts`): optimistic farm swings, event→command confirmation, and other farmers' committed actions replayed on every client.
+- **Client** (`src/client/three`): the three.js renderer, UI and input, driven like the old `GameView`: `sendCommand`, `updateSimulation`, `server.getCurrentState(now)`, and `onEventReceived` for every farmer's actions.
 
-- **Transport:** `MultiTabNetwork` with options for a room, a channel prefix, a pluggable wire codec
-  and a join-only role (visiting farmers never take over the farm).
-- **Authority:** the farm's owner validates every command with deterministic rules
-  (`src/farm/sim/rules.js`) and commits it to the generic `EventStore` as a seeded event; replicas
-  apply the same events in order (`src/farm/net/authority.ts`).
-- **Prediction:** `src/farm/net/session.ts` follows the `PredictionEngine` pattern — pending commands
-  applied at once, reconciliation on committed events, rollback on rejection — plus interpolated
-  movement paths, clock sync, join snapshots and a shared night.
-- **Wire format:** Protocol Buffers through protobufjs `Writer`/`Reader` (`src/farm/net/codec.ts`),
-  with no runtime code generation, so it also runs in sandboxed iframes.
-
-`npm run build:astrocade` packages it for Astrocade, where co-op uses PeerJS through the public
-broker. See `astrocade/README.md` for gameplay and the code map.
+`npm run build:astrocade` packages it as an Astrocade multi-file game (see `astrocade/README.md`).
 
 ## Multiplayer caveats
 

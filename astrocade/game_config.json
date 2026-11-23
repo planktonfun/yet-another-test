@@ -1,14 +1,4 @@
 {
-  "dayLengthMinutes": 8,
-  "startingGold": 300,
-  "growthSpeed": 1,
-  "rainChance": 0.2,
-  "maxEnergy": 120,
-  "walkSpeed": 4,
-  "debrisDensity": 0.55,
-  "worldSeed": 7,
-  "seasonLength": 7,
-  "priceMultiplier": 1,
   "colors": {
     "shirt": "#e8574a",
     "overalls": "#3d6fb6",
@@ -16,12 +6,34 @@
     "roof": "#c8553d"
   },
   "layout": {
-    "house": { "x": 4, "z": 3 },
-    "bin": { "x": 10, "z": 6 },
-    "well": { "x": 11, "z": 10 },
-    "stall": { "x": 23, "z": 4 },
-    "pond": { "x": 7, "z": 24 },
-    "coop": { "x": 21, "z": 19 }
+    "house": {
+      "x": 4,
+      "z": 3
+    },
+    "bin": {
+      "x": 10,
+      "z": 6
+    },
+    "well": {
+      "x": 11,
+      "z": 10
+    },
+    "stall": {
+      "x": 23,
+      "z": 4
+    },
+    "bench": {
+      "x": 13,
+      "z": 5
+    },
+    "pond": {
+      "x": 7,
+      "z": 25
+    }
   },
-  "persistent_storage_config": { "leaderboard": { "sort_ascending": false } }
+  "persistent_storage_config": {
+    "leaderboard": {
+      "sort_ascending": false
+    }
+  }
 }

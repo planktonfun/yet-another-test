@@ -3,15 +3,16 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Builds Sunpatch Acres (the co-op farm in src/farm) as an Astrocade multi-file game:
+ * Builds Sunpatch Acres (the template's three.js farm client, src/client/three) as an
+ * Astrocade multi-file game:
  *
  *   build/astrocade/
  *     index.html                 UI styles (src/farm/farm.css) and the #game mount point
  *     game.js                    window.run(mode) → new App(mode)
- *     src/sunpatch.js            all game + netcode modules as one readable ES module
+ *     src/sunpatch.js            the client, engine and netcode as one readable ES module
  *     vendor/three.module.min.js three.js r160
- *     vendor/peerjs.min.js       PeerJS (WebRTC data channels for co-op)
- *     vendor/protobuf.min.js     protobufjs minimal runtime (Writer/Reader only)
+ *     vendor/peerjs.min.js       PeerJS (the realm's WebRTC mesh)
+ *     vendor/protobuf.min.js     protobufjs (the template's Protocol Buffers schema)
  *     game_config.json, asset_map.json, README.md
  *
  * Usage: npm run build:astrocade [-- <outDir>]
@@ -37,7 +38,7 @@ const vendor = (contents, file) =>
     bundle: true, format: 'esm', minify: true, target: 'es2020', legalComments: 'eof', define, logLevel: 'warning',
   });
 await vendor("export { Peer } from 'peerjs';", 'peerjs.min.js');
-await vendor("import protobuf from 'protobufjs/minimal.js';\nexport default protobuf;", 'protobuf.min.js');
+await vendor("import protobuf from 'protobufjs';\nexport default protobuf;", 'protobuf.min.js');
 
 // ---- game code ----
 const VENDOR = {
@@ -45,33 +46,26 @@ const VENDOR = {
   peerjs: '../vendor/peerjs.min.js',
   protobufjs: '../vendor/protobuf.min.js',
 };
-// The MMORPG template's protobuf schema is only MultiTabNetwork's default codec. The farm
-// always passes its own codec (src/farm/net/codec.ts), so that schema — which needs the full
-// reflection build of protobufjs — is left out of this bundle.
-const PROTOCOL_STUB = `const unused = () => { throw new Error('Sunpatch Acres uses its own wire codec (src/farm/net/codec.ts)'); };
-export const encodeCommand = unused, decodeCommand = unused, encodeEvent = unused, decodeEvent = unused;`;
 const astrocade = {
   name: 'astrocade',
   setup(b) {
     b.onResolve({ filter: /^(three|peerjs|protobufjs)$/ }, (a) => ({ path: VENDOR[a.path], external: true }));
-    b.onResolve({ filter: /shared\/protocol\/(protobufCodec|schema)\.ts$/ }, (a) => ({ path: a.path, namespace: 'protocol-stub' }));
-    b.onLoad({ filter: /.*/, namespace: 'protocol-stub' }, () => ({ contents: PROTOCOL_STUB, loader: 'js' }));
   },
 };
 await esbuild.build({
-  entryPoints: [path.join(root, 'src/farm/game/app.js')],
+  entryPoints: [path.join(root, 'src/client/three/app.js')],
   outfile: path.join(out, 'src/sunpatch.js'),
   bundle: true, format: 'esm', minify: false, target: 'es2020', charset: 'utf8', define,
   plugins: [astrocade],
   banner: {
-    js: '// Sunpatch Acres — game code and co-op netcode in one ES module.\n'
+    js: '// Sunpatch Acres — the three.js client and the template engine/netcode in one ES module.\n'
       + '// Each "// src/..." comment marks where a source module begins (see README.md).\n',
   },
   logLevel: 'warning',
 });
 
 // ---- page, entry, config ----
-const css = fs.readFileSync(path.join(root, 'src/farm/farm.css'), 'utf8').trim();
+const css = fs.readFileSync(path.join(root, 'src/client/three/farm.css'), 'utf8').trim();
 fs.writeFileSync(path.join(out, 'index.html'), `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -91,7 +85,7 @@ ${css}
 fs.copyFileSync(path.join(root, 'astrocade/game.js'), path.join(out, 'game.js'));
 fs.copyFileSync(path.join(root, 'astrocade/README.md'), path.join(out, 'README.md'));
 fs.copyFileSync(path.join(root, 'astrocade/game_config.json'), path.join(out, 'game_config.json'));
-fs.copyFileSync(path.join(root, 'src/farm/assets.json'), path.join(out, 'asset_map.json'));
+fs.copyFileSync(path.join(root, 'src/client/three/assets.json'), path.join(out, 'asset_map.json'));
 
 for (const f of ['index.html', 'game.js', 'src/sunpatch.js', 'vendor/three.module.min.js', 'vendor/peerjs.min.js', 'vendor/protobuf.min.js']) {
   console.log(`${f.padEnd(28)} ${(fs.statSync(path.join(out, f)).size / 1024).toFixed(1)} KB`);

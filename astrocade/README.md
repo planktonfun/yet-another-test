@@ -1,117 +1,84 @@
 # Sunpatch Acres
 
-A cozy low-poly 3D farming life-sim built with three.js, for one farmer or a few friends. Restore
-an overgrown farm one day at a time: till, plant, water and harvest seasonal crops, ship them for
-gold, clear trees and rocks, craft sprinklers and bee hives, upgrade tools, raise chickens and fish
-the pond.
+A cozy low-poly 3D farming realm built with three.js on the Micro MMORPG template's netcode.
+Every player who opens the game joins the same farm: you till, water, plant and harvest the shared
+field together, chop trees and break rocks that grow back, cook at the workbench, ship produce for
+gold and hand items to the farmers next to you — and you see everyone else do the same, live.
 
 ## How it plays
 
-- **Day cycle:** each day runs 6 AM → 2 AM (8 real minutes by default). Sleep at the farmhouse
-  door to end the day. Anyone still up at 2 AM collapses (wakes with half energy).
-- **Overnight:** watered crops grow one day, the shipping bin pays out, hens lay eggs, bee hives
-  fill, sprinklers water their tiles, a few weeds and branches creep back, and the weather rolls
-  (rain waters every tilled tile; winter gets snow).
-- **Crops:** 12 crops, 3 per season (Spring/Summer/Fall/Winter, 7 days each). Juniper's stall only
-  sells the current season's seeds. Some crops regrow after harvest.
-- **Tools:** hoe (till/clear weeds), watering can (refill at the well or pond), axe (trees,
-  stumps, branches), pickaxe (rocks, boulders, picking up placed items, un-tilling), fishing rod,
-  seeds and placeable items. Tool use costs energy; eat produce from the backpack to recover.
-- **Juniper's stall** (6 AM–10 PM): seeds, tool upgrades (can/hoe area, double-damage axe and
-  pickaxe, cozy bed for +40 energy), the chicken coop, chickens, sprinklers and hives, plus a
-  daily order that earns a heart (each heart = 2% off, up to 20%).
-- **Crafting** (backpack → Craft): Sprinkler, Deluxe Sprinkler, Bee Hive.
-- **Fishing:** face the pond (the dock is ideal), cast, wait for the **!**, tap, then tap each time
-  the sweeping needle is inside the green zone. Three misses and the fish escapes.
-- **Goals:** eight milestones with gold rewards (menu → Goals).
-
-## Co-op
-
-- Every farm has a six-character **farm code** (title screen, and Menu → Farm & Friends).
-- A friend picks **Join a Friend** on the title screen, enters the code and a name, and walks out
-  of your farmhouse a moment later. The farm owner's game must be open: it hosts the farm.
-- Shared: the whole farm, the gold purse, tool and bed upgrades, the coop and chickens, the
-  shipping bin, Juniper's order and hearts, goals, the clock and the weather. Each farmer has their
-  own backpack, energy and watering can.
-- **The night falls when every farmer on the farm is in bed** (you can get back up while you
-  wait), or at 2 AM for everyone. Alone, the clock pauses while menus are open, as before.
-- A visitor's own farm stays saved on their device; what they carry on a friend's farm is kept in
-  that farm's save for next time. If the host leaves, visitors return to the title screen.
-- Networking: PeerJS (WebRTC data channels) through the public PeerJS broker, room
-  `sunpatch-<farm code>`. Without a connection the game plays solo as usual.
+- **One realm:** everyone lands in the same farm automatically (the template's default room). No
+  codes, no hosting: the realm keeps running while anyone is in it.
+- **The realm clock:** a day is 8 real minutes and starts at 6 AM; seasons last 7 days. Every client
+  reads the same clock, weather (rain waters the whole field) and season.
+- **Crops:** 12 crops, 3 per season. A crop grows one day for every day its soil was watered (or
+  rained on). Some regrow after harvest.
+- **Tools:** hoe (till), watering can (water), axe (trees, branches), pickaxe (rocks, boulders),
+  seeds. Farm work costs energy, which slowly comes back; food restores it faster.
+- **Trees, rocks, weeds and branches** are the template's resource nodes: gathering takes a moment,
+  yields wood / stone / fiber, and the node grows back after a while (felled trees leave a stump).
+- **Juniper's stall** (6 AM – 10 PM) sells the season's seeds. The **shipping bin** pays at dawn.
+- **Workbench:** twine, garden salad, strawberry jam, corn chowder, pumpkin pie, winter stew.
+- **Backpack:** eat food for energy; give items to a farmer standing next to you.
 
 ## Controls
 
 | Touch | Keyboard / mouse | Action |
 |---|---|---|
-| Drag in the lower-left | WASD / arrows (Shift runs) | walk |
-| Big round button (hold to repeat) | Space / E / Enter | use tool, harvest, talk, ship, sleep |
-| Tap a nearby tile | Click a nearby tile | work that tile |
-| Tap a far tile / building | Click a far tile / building | walk there (and use it) |
-| Toolbar (tap the selected seed/item slot again to pick) | 1–7, Q / R | choose tool |
+| Drag in the lower-left | WASD / arrows | walk (tile by tile) |
+| Big round button (hold to repeat) | Space / E / Enter | work the tile in front, use a building |
+| Tap a tile or building | Click a tile or building | walk there and work it / use it |
+| Toolbar (tap the seeds slot again to pick) | 1–5, Q / R | choose a tool |
 | Pinch | Mouse wheel, - / = | zoom |
-| Bag / menu / farmers buttons | I or Tab / Esc or M / F | backpack / menu / Farm & Friends |
+| Bag / menu / farmers buttons | I / Esc or M / F | backpack / menu / farmers |
 
 ## Edit mode
 
-The farm is shown from above. Tap a building (farmhouse, shipping bin, well, market stall, pond,
-coop lot) and drag it; each drop writes `gameConfig.layout`. Paths, debris and the dock are
-rebuilt around the new layout. Tunables (day length, prices, growth speed, rain, energy, walk
-speed, season length, debris, world seed, farmer and roof colours) are in the Farm Settings panel.
-The host sends the rule settings to visiting farmers, so everyone plays by the host's rules.
+The farm is shown from above. Drag a building (farmhouse, shipping bin, well, stall, workbench,
+pond) to move it; each drop writes `gameConfig.layout`, which the shared map is built from. The
+Farm Look panel tunes the farmer's and the roof's colours.
 
-## How the netcode works
+## How the multiplayer works (the template's netcode, unchanged)
 
-The farm runs on the netcode of the Micro MMORPG template it was built from (repository
-`src/client/netcode`, `src/server/eventStore.ts`):
-
-- **Transport:** `MultiTabNetwork` — PeerJS mesh plus BroadcastChannel between tabs, with a
-  join-only role for visitors (they never take over the farm).
-- **Authority & event sourcing:** the host validates every command with the deterministic rules in
-  `sim/rules.js` and commits it to an append-only `EventStore` as a timestamped, seeded event.
-  Every replica applies the same events in order and reaches the same farm.
-- **Client prediction:** a visitor applies its own commands at once on a copy of the confirmed farm
-  (a pending queue), rebuilds that prediction when the host's events arrive (reconciliation) and
-  drops a command the host rejects (rollback — e.g. two farmers chopping the same branch).
-- **Wire format:** Protocol Buffers via the protobufjs Writer/Reader (no runtime code generation).
-- **Movement** is transient: each farmer broadcasts short path segments that the others
-  interpolate with the template's ECS movement system. Joiners get a snapshot of the farm.
+- **Transport:** `MultiTabNetwork` — PeerJS WebRTC mesh between devices (plus BroadcastChannel
+  between tabs). The first farmer becomes the realm's host; leadership moves on if they leave.
+- **Authority:** `StatelessServerEngine` on the realm leader validates every command and commits it
+  to the `EventStore` as a timestamped event. Farm actions are committed as timed events
+  (`till_committed`, `water_committed`, … with `startedAt` + `durationMs`), like the template's
+  `gather_committed`.
+- **Projection:** every client folds the same events with the pure projector
+  (`projectState(initialEntities, events, now)`): entities, resource-node regrowth, and the farm
+  plots. A farmer's swing (`activeAction`) and gathering (`activeGather`) are part of the
+  projection, so every client animates exactly what each farmer did.
+- **Client prediction:** `PredictionEngine.sendCommand` applies your own command at once
+  (optimistic swing, predicted soil), sends it to the leader as Protocol Buffers, confirms it when
+  the committed event comes back, and rolls it back if the realm rejects it (e.g. two farmers
+  tilling the same tile).
+- **Movement:** tile-step `move` commands → `path_committed` events, interpolated by the ECS
+  movement system on every client.
 
 ## Code structure
 
 - `index.html` — CSS for the whole UI (720×1280 frame) and the `#game` mount point.
-- `game.js` — `run(mode)` → `new App(mode)` (destroys the previous instance on reload).
-- `src/sunpatch.js` — all game and netcode modules as one ES module. Each `// src/...` comment
-  marks where a source module begins:
-  - `farm/game/util.js`, `data.js`, `config.js` — helpers, every static table (crops, items, fish,
-    recipes, upgrades, goals), config defaults and validation.
-  - `farm/game/world.js` — tile grid: terrain from the layout, dynamic layer (tilled/wet soil,
-    crops, objects), collision queries, save format.
-  - `farm/sim/state.js`, `farm/sim/rules.js` — the shared farm state and the rules as one
-    deterministic `applyCommand(state, command, ctx)`, plus saves and snapshots.
-  - `farm/net/codec.ts` (protobuf wire format), `authority.ts` (host commits / replicas apply),
-    `session.ts` (prediction, reconciliation, rollback, paths, clock sync, day end),
-    `transport.ts`; `client/netcode/multiTabNetwork.ts`, `server/eventStore.ts`,
-    `shared/ecs/*` — the template's netcode.
-  - `farm/game/models.js`, `pools.js`, `stage.js`, `view.js`, `particles.js` — procedural models,
-    instanced pools, renderer/camera/day-night, world drawing, particles and weather.
-  - `farm/game/player.js`, `farmers.js`, `npc.js` — the local farmer, the other farmers (rigs,
-    name tags), Juniper and the chickens.
-  - `farm/game/client.js` — the farm as this farmer plays it: tool use, shop, shipping, crafting
-    as commands; effects for everyone's actions.
-  - `farm/game/audio.js`, `icons.js`, `ui.js`, `input.js`, `fishing.js`, `editor.js` — sound,
-    SVG icons, HUD/panels, input, fishing minigame, layout editor.
-  - `farm/game/app.js` — boot, title → play (host or visit) / edit flow, frame loop, sessions,
-    sleeping and the shared night, saving, `lib.showGameParameters`, haptics
-    (`lib.haptics.play`).
-- `vendor/three.module.min.js` (three.js r160), `vendor/peerjs.min.js` (PeerJS 1.5),
-  `vendor/protobuf.min.js` (protobufjs minimal runtime).
+- `game.js` — `run(mode)` → `new App(mode)`; an in-memory `localStorage` for the sandbox.
+- `src/sunpatch.js` — every module as one ES module; each `// src/...` comment marks a module:
+  - `shared/domain/*` — the farm map (tiles, resource nodes, workstations), crops, items (with
+    energy effects), recipes, the realm calendar and farming rules.
+  - `shared/protocol/*` — the Protocol Buffers schema and codec (farm command / event types added).
+  - `shared/ecs/*` — entity types, the projector (farm plots and actions added), movement, binary
+    snapshots.
+  - `server/statelessEngine.ts`, `server/eventStore.ts` — the realm authority (farm commands added).
+  - `client/netcode/*` — `PredictionEngine` (optimistic farm actions added), `MultiTabNetwork`.
+  - `client/three/*` — the three.js client: `app.js` (the game loop on the PredictionEngine,
+    commands, events → animation and sound), `rigs.js` (every farmer drawn from their entity),
+    `scene.js` (the projection as the renderer's tile grid), `view.js`, `models.js`, `stage.js`,
+    `particles.js`, `ui.js`, `input.js`, `audio.js`, `icons.js`, `editor.js`.
+- `vendor/three.module.min.js` (three.js r160), `vendor/peerjs.min.js` (PeerJS),
+  `vendor/protobuf.min.js` (protobufjs).
 
-Source: `src/farm` in the template repository; `npm run build:astrocade` regenerates this tree.
+Source: the template repository (`npm run build:astrocade` regenerates this tree).
 
 ## Saves
 
-`lib.saveUserGameState` stores `{ v: 2, farmCode, farmerId, name, farm, ui, settings }` every
-night, every ~45 s of play and when the page is hidden. Saves from the single-player version
-(`v: 1`) are converted on load. The leaderboard ranks a farm's total gold earned (posted by the
-farm's owner each night).
+`lib.saveUserGameState` keeps the farmer's name, seed choice and settings. The farm itself is the
+realm: it lives in the realm's event log for as long as farmers are in it.
