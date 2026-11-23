@@ -6,8 +6,8 @@
 // ============================================================
 import * as THREE from 'three';
 import { buildHumanoid, buildTools, buildShadowBlob } from './models.js';
-import { OBJ } from './data.js';
-import { G } from './world.js';
+import { OBJ } from './palette.js';
+import { G } from './scene.js';
 import { clamp } from './util.js';
 
 const ACTIONS = {

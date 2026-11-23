@@ -2,7 +2,7 @@
 // icons.js — every UI icon as inline SVG (64×64 viewBox), drawn in
 // a chunky outlined style so they read at toolbar size.
 // ============================================================
-import { CROPS, ITEMS } from './data.js';
+import { CROPS, ITEMS } from './palette.js';
 
 const INK = '#3b2a1e';
 const S = `stroke="${INK}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"`;
@@ -92,16 +92,22 @@ const ICONS = {
   fish: fish('#9fb7c9'),
   pet: `<path d="M32 54 C10 40 6 28 12 18 C18 10 28 12 32 20 C36 12 46 10 52 18 C58 28 54 40 32 54Z" fill="#ff8fab" ${S}/><path d="M26 30 L30 34 L38 24" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>`,
   dig: `<path d="M8 50 C20 40 44 40 56 50 L56 56 L8 56Z" fill="#8a5a35" ${S}/><path d="M18 46 L22 44 M30 44 L34 44 M42 44 L46 46" stroke="#b07a45" stroke-width="3" stroke-linecap="round"/>`,
+  twine: `<ellipse cx="32" cy="34" rx="20" ry="16" fill="#aed581" ${S}/><path d="M14 30 C24 24 40 24 50 30 M13 38 C24 32 40 32 51 38 M18 45 C28 40 38 40 47 45" fill="none" stroke="#7cb342" stroke-width="3"/><path d="M50 40 C56 46 58 52 54 56" fill="none" ${S}/>`,
+  garden_salad: `<path d="M8 32 L56 32 C54 48 44 56 32 56 C20 56 10 48 8 32Z" fill="#f4f1ea" ${S}/><circle cx="22" cy="28" r="8" fill="#7cb342" ${S}/><circle cx="34" cy="24" r="9" fill="#9ccc65" ${S}/><circle cx="45" cy="29" r="7" fill="#e53935" ${S}/><path d="M24 30 L40 20" stroke="#f28a2e" stroke-width="5" stroke-linecap="round"/>`,
+  strawberry_jam: `<rect x="16" y="22" width="32" height="34" rx="7" fill="#e57373" ${S}/><rect x="14" y="12" width="36" height="11" rx="3" fill="#f6c443" ${S}/><rect x="22" y="32" width="20" height="14" rx="3" fill="#fff3e0" ${S} stroke-width="2"/><circle cx="32" cy="39" r="4" fill="#e63946"/>`,
+  corn_chowder: `<path d="M8 30 L56 30 C54 48 44 56 32 56 C20 56 10 48 8 30Z" fill="#a1887f" ${S}/><ellipse cx="32" cy="30" rx="24" ry="6" fill="#ffe082" ${S}/><circle cx="25" cy="29" r="2.5" fill="#f6d55c"/><circle cx="33" cy="31" r="2.5" fill="#f6d55c"/><circle cx="40" cy="28" r="2.5" fill="#f6d55c"/><path d="M26 18 C24 14 28 12 26 8 M36 18 C34 14 38 12 36 8" fill="none" stroke="#d6d0c6" stroke-width="3" stroke-linecap="round"/>`,
+  pumpkin_pie: `<path d="M6 40 L58 40 L52 52 L12 52Z" fill="#c68642" ${S}/><path d="M8 40 C12 26 52 26 56 40Z" fill="#f08a24" ${S}/><path d="M20 34 L24 38 M32 31 L32 37 M44 34 L40 38" stroke="#fff3e0" stroke-width="3" stroke-linecap="round"/>`,
+  winter_stew: `<path d="M8 30 L56 30 C54 48 44 56 32 56 C20 56 10 48 8 30Z" fill="#78909c" ${S}/><ellipse cx="32" cy="30" rx="24" ry="6" fill="#80cbc4" ${S}/><path d="M22 28 C26 24 30 30 34 26 M38 30 C40 27 44 28 46 26" stroke="#2f6b57" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M28 18 C26 14 30 12 28 8 M38 18 C36 14 40 12 38 8" fill="none" stroke="#d6d0c6" stroke-width="3" stroke-linecap="round"/>`,
   people: `<circle cx="43" cy="22" r="8" fill="#e8b48c" ${S}/><path d="M29 54 C29 40 36 34 43 34 C50 34 57 40 57 54Z" fill="#3d6fb6" ${S}/><circle cx="22" cy="24" r="9" fill="#f2c79f" ${S}/><path d="M6 56 C6 41 14 36 22 36 C30 36 38 41 38 56Z" fill="#e8574a" ${S}/>`,
   leave: `<path d="M12 8 H38 V56 H12Z" fill="#b9824a" ${S}/><path d="M18 14 H32 V50 H18Z" fill="#8b5a2b" opacity=".35"/><circle cx="32" cy="33" r="2.6" fill="${INK}"/><path d="M42 32 H58 M50 24 L58 32 L50 40" fill="none" ${S}/>`,
   link: `<path d="M27 37 L37 27" ${S}/><path d="M30 20 L36 14 C41 9 49 9 53 14 C57 18 57 25 52 30 L46 36" fill="none" ${S} stroke-width="6" stroke="#3b2a1e"/><path d="M30 20 L36 14 C41 9 49 9 53 14 C57 18 57 25 52 30 L46 36" fill="none" stroke="#f6c443" stroke-width="3"/><path d="M34 44 L28 50 C23 55 15 55 11 50 C7 46 7 39 12 34 L18 28" fill="none" ${S} stroke-width="6" stroke="#3b2a1e"/><path d="M34 44 L28 50 C23 55 15 55 11 50 C7 46 7 39 12 34 L18 28" fill="none" stroke="#f6c443" stroke-width="3"/>`,
 };
 
 export function icon(id) {
+  if (id === 'gold') id = 'coin';
   if (ICONS[id]) return wrap(ICONS[id]);
   if (CROPS[id]) return wrap(crop(id));
   if (id && id.endsWith('_seed') && CROPS[id.slice(0, -5)]) return wrap(packet(id.slice(0, -5)));
   const it = ITEMS[id];
-  if (it && it.cat === 'fish') return wrap(fish(it.color));
   return wrap(ICONS.place);
 }

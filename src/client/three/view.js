@@ -1,18 +1,19 @@
 // ============================================================
-// view.js — draws the World: the painted ground texture, pond,
-// buildings, decorative forest and every tile's soil, crop and
-// object through instanced pools. The game marks it dirty after a
-// change and it rebuilds once per frame at most.
+// view.js — draws the farm (a FarmScene): the painted ground
+// texture, pond, buildings, decorative forest and every tile's
+// soil, crop and resource node through instanced pools. The client
+// marks it dirty when the projected farm changes and it rebuilds
+// once per frame at most.
 // ============================================================
 import * as THREE from 'three';
-import { SEASONS, CROPS } from './data.js';
-import { G, cropStage } from './world.js';
+import { SEASONS } from './palette.js';
+import { G, cropStage } from './scene.js';
 import { hash2 } from './util.js';
 import { Pool } from './pools.js';
 import {
   materials, geoTree, geoPine, geoStump, geoRock, geoBoulder, geoWeed, geoBranch, geoTuft, geoFlower,
-  geoSoil, geoCrop, geoSprinkler, geoBeehive, geoHoney, geoEgg, geoLily,
-  buildHouse, buildBin, buildWell, buildStall, buildCoop, buildFence, buildSign, buildDock, buildLamp,
+  geoSoil, geoCrop, geoLily,
+  buildHouse, buildBin, buildWell, buildStall, buildBench, buildDock, buildLamp,
 } from './models.js';
 
 const TP = 32; // ground texture pixels per tile
@@ -78,17 +79,11 @@ export class FarmView {
       rock: P(geoRock(), M.base, { receive: true }),
       boulder: P(geoBoulder(), M.base, { receive: true }),
       weed: P(geoWeed(0), M.grass),
-      sprinkler: P(geoSprinkler(false), M.base),
-      deluxe: P(geoSprinkler(true), M.base),
-      beehive: P(geoBeehive(), M.base),
     };
     this.tufts = P(geoTuft(0), M.grass, { shadow: false });
     this.flowers = ['#ff8fab', '#ffffff', '#ffd166'].map((c) => P(geoFlower(c), M.grass, { shadow: false }));
     this.decor = { tree: P(geoTree(0, true), M.tree), pine: P(geoPine(0, true), M.tree), otree: P(geoTree(0, true), M.tree, { shadow: false }), opine: P(geoPine(0, true), M.tree, { shadow: false }) };
     this.lilies = P(geoLily(), M.base, { shadow: false });
-    this.eggPool = P(geoEgg(false), M.base);
-    this.bigEggPool = P(geoEgg(true), M.base);
-    this.honeyPool = P(geoHoney(), M.base);
 
     this.objIndex = new Map();
     this.shakes = new Map();
@@ -97,7 +92,6 @@ export class FarmView {
     this.group.add(this.struct);
     this.season = -1;
     this.dirty = true;
-    this.eggs = [];
     this.buildStructures();
     this.setSeason(season);
   }
@@ -111,15 +105,8 @@ export class FarmView {
     this.bin = add(buildBin(), S.bin.x, S.bin.z);
     add(buildWell(), S.well.x, S.well.z);
     this.stall = add(buildStall(), S.stall.x, S.stall.z);
+    this.bench = add(buildBench(), S.bench.x, S.bench.z);
     this.lamp = add(buildLamp(), S.house.x + 4.75, S.house.z + 3.75);
-    if (W.coopBuilt) {
-      add(buildCoop(), S.coop.x, S.coop.z);
-      const t = W.coopTiles();
-      const fence = buildFence(t.fence, S.coop.x, S.coop.z);
-      add(fence, S.coop.x, S.coop.z);
-    } else {
-      add(buildSign(), S.coop.x + 3, S.coop.z + 3.5);
-    }
     if (W.dock) add(buildDock(2.9), W.dock.x + 0.5, W.dock.z - 0.7);
     const p = W.pond;
     this.water.scale.set(p.rx + 0.18, p.rz + 0.18, 1);
@@ -166,8 +153,7 @@ export class FarmView {
       const px = x * TP, pz = z * TP;
       let base = S.grass;
       if (g === G.FOREST) base = shadeHex(S.grass, 0.8);
-      else if (g === G.YARD) base = winter ? '#e4e0d6' : '#b9a56a';
-      else if (g === G.BUILD || g === G.FENCE) base = shadeHex(S.grass, 0.9);
+      else if (g === G.BUILD) base = shadeHex(S.grass, 0.9);
       ctx.fillStyle = shadeHex(base, 0.95 + h * 0.09);
       ctx.fillRect(px, pz, TP, TP);
       // speckles
@@ -204,14 +190,6 @@ export class FarmView {
         ctx.ellipse(px + 4 + hx * (TP - 8), pz + 4 + hz * (TP - 8), 2.6, 2, 0, 0, Math.PI * 2);
         ctx.fill();
       }
-    }
-    if (!W.coopBuilt) {
-      const c = W.structures.coop;
-      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-      ctx.lineWidth = 3;
-      ctx.setLineDash([10, 8]);
-      ctx.strokeRect(c.x * TP + 4, c.z * TP + 4, 6 * TP - 8, 7 * TP - 8);
-      ctx.setLineDash([]);
     }
     this.tex.needsUpdate = true;
   }
@@ -276,14 +254,14 @@ export class FarmView {
         if (pool) {
           const big = o.k === 'tree' || o.k === 'pine';
           const s = big ? 0.9 + h * 0.25 : 0.9 + h * 0.2;
-          const ry = o.k === 'sprinkler' || o.k === 'deluxe' || o.k === 'beehive' ? 0 : h * 6.28;
+          const ry = h * 6.28;
           const ox = big ? (hash2(x, z, 7) - 0.5) * 0.15 : 0;
           const n = pool.push(cx + ox, 0, cz, ry, s);
           this.objIndex.set(i, { k: o.k, n, x: cx + ox, z: cz, ry, s });
         }
       }
       const g = W.ground[i];
-      if (!W.tilled[i] && !o && !c && (g === G.GRASS || g === G.LOT || g === G.YARD)) {
+      if (!W.tilled[i] && !o && !c && g === G.GRASS) {
         if (h < 0.55) this.tufts.push(cx + (hash2(x, z, 8) - 0.5) * 0.7, 0, cz + (hash2(x, z, 9) - 0.5) * 0.7, h * 9, 0.8 + h * 0.6);
         if (h > 0.75) this.tufts.push(cx + (hash2(x, z, 10) - 0.5) * 0.7, 0, cz + (hash2(x, z, 11) - 0.5) * 0.7, h * 5, 0.7 + h * 0.4);
         if (showFlowers && g === G.GRASS && h > 0.93) {
@@ -296,19 +274,6 @@ export class FarmView {
     for (const p of Object.values(this.obj)) p.end();
     this.tufts.end();
     this.flowers.forEach((f) => f.end());
-    this.syncEggs();
-  }
-
-  setEggs(eggs) { this.eggs = eggs; this.syncEggs(); }
-
-  syncEggs() {
-    const W = this.world;
-    this.eggPool.begin(); this.bigEggPool.begin();
-    for (const e of this.eggs) {
-      const x = e.i % W.W, z = Math.floor(e.i / W.W);
-      (e.big ? this.bigEggPool : this.eggPool).push(x + 0.5 + e.ox, 0, z + 0.5 + e.oz, e.ox * 9, 1);
-    }
-    this.eggPool.end(); this.bigEggPool.end();
   }
 
   shake(i) {
@@ -336,7 +301,7 @@ export class FarmView {
   }
 
   // ---------- per frame ----------
-  update(dt, time, hives) {
+  update(dt, time) {
     // shaking objects
     for (const [i, s] of this.shakes) {
       s.t -= dt;
@@ -355,13 +320,6 @@ export class FarmView {
       if (f.t > 0.8) f.piv.position.y = -(f.t - 0.8) * 2.2;
       if (f.t > 1.5) { this.group.remove(f.piv); this.falling.splice(k, 1); }
     }
-    // honey jars bobbing over ready hives
-    this.honeyPool.begin();
-    for (const i of hives) {
-      const x = i % this.world.W, z = Math.floor(i / this.world.W);
-      this.honeyPool.push(x + 0.5, 0.85 + Math.sin(time * 3 + i) * 0.06, z + 0.5, time, 1.3);
-    }
-    this.honeyPool.end();
     // pond ripples
     this.rippleTimer -= dt;
     const p = this.world.pond;

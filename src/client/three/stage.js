@@ -6,7 +6,7 @@
 // ============================================================
 import * as THREE from 'three';
 import { clamp, lerp } from './util.js';
-import { MAP_W, MAP_H } from './data.js';
+import { MAP_W, MAP_H } from './palette.js';
 
 export const VIEW_W = 720, VIEW_H = 1280;
 

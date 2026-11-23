@@ -6,10 +6,10 @@
 // ============================================================
 import * as THREE from 'three';
 import { FOOTPRINT, clampLayoutPos } from './config.js';
-import { POND_RX, POND_RZ } from './world.js';
+import { POND_RX, POND_RZ } from '../../shared/domain/map.ts';
 
-const ORDER = ['bin', 'well', 'stall', 'house', 'coop', 'pond'];
-const NAMES = { house: 'Farmhouse', bin: 'Shipping Bin', well: 'Well', stall: 'Market Stall', pond: 'Pond', coop: 'Coop Lot' };
+const ORDER = ['bin', 'well', 'bench', 'stall', 'house', 'pond'];
+const NAMES = { house: 'Farmhouse', bin: 'Shipping Bin', well: 'Well', stall: 'Market Stall', bench: 'Workbench', pond: 'Pond' };
 
 export class Editor {
   constructor(app) {

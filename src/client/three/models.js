@@ -6,7 +6,7 @@
 // rigs of separate meshes.
 // ============================================================
 import * as THREE from 'three';
-import { CROPS, SEASONS } from './data.js';
+import { CROPS, SEASONS } from './palette.js';
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
 const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color();
@@ -464,6 +464,26 @@ export function buildBin() {
   lid.add(lidMesh);
   g.add(lid);
   g.userData.lid = lid;
+  return g;
+}
+
+// The farm workbench: a sturdy table with a cutting board, a pot and a hanging saw.
+export function buildBench() {
+  const M = materials();
+  const g = new THREE.Group();
+  const parts = [
+    { g: P.box(0.94, 0.09, 0.66), c: '#a8733f', p: [0.5, 0.56, 0.5], j: 0.04 },
+    { g: P.box(0.86, 0.04, 0.56), c: '#7e532b', p: [0.5, 0.22, 0.5] },
+    { g: P.box(0.26, 0.04, 0.2), c: '#e0b77a', p: [0.32, 0.62, 0.55] },
+    { g: P.cyl(0.13, 0.11, 0.16, 10), c: '#6d7377', p: [0.7, 0.68, 0.48] },
+    { g: P.cyl(0.14, 0.14, 0.02, 10), c: '#868d92', p: [0.7, 0.77, 0.48] },
+    { g: P.box(0.5, 0.36, 0.05), c: '#9a6a3d', p: [0.5, 0.82, 0.2] },
+    { g: P.box(0.3, 0.06, 0.02), c: '#c4ccd4', p: [0.4, 0.86, 0.23] },
+  ];
+  for (const [x, z] of [[0.1, 0.24], [0.9, 0.24], [0.1, 0.76], [0.9, 0.76]]) parts.push({ g: P.box(0.08, 0.52, 0.08), c: '#7d5130', p: [x, 0.26, z] });
+  const body = new THREE.Mesh(merge(parts), M.base);
+  body.castShadow = true; body.receiveShadow = true;
+  g.add(body);
   return g;
 }
 

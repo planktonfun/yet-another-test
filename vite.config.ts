@@ -28,15 +28,6 @@ export default defineConfig(() => {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
-    build: {
-      rollupOptions: {
-        // the MMORPG client and the Sunpatch Acres co-op farm (farm.html)
-        input: {
-          main: path.resolve(import.meta.dirname, 'index.html'),
-          farm: path.resolve(import.meta.dirname, 'farm.html'),
-        },
-      },
-    },
     server: {
       port: GAME_CONFIG.server.port,
       host: '0.0.0.0',

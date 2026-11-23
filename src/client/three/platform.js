@@ -8,7 +8,7 @@
 // first one's farm code).
 // ============================================================
 import assets from './assets.json';
-import gameConfig from '../../astrocade/game_config.json';
+import gameConfig from '../../../astrocade/game_config.json';
 
 const VIBRATE = { tick: 6, tap: 12, success: [12, 40, 24], error: [30, 40, 30], warning: [20, 60, 20], thud: 40 };
 
