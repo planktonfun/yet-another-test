@@ -15,6 +15,8 @@ npm run dev        # → http://localhost:3000
 
 Walk with WASD / arrows / the thumb-stick or tap a tile, work the tile in front with Space / E or the big button, pick tools with 1–5. Open a second tab (`?slot=b` keeps its settings separate) to farm alongside yourself in the same realm; add `?room=<name>` to start a separate realm.
 
+Press V (or the microphone button under the clock) to join **proximity voice chat** — the template's `ProximityVoice` over the same PeerJS mesh: you hear other farmers louder the closer they stand, panned left/right, and not at all beyond `GAME_CONFIG.voice.proximityRadius` tiles. Talking farmers get a green ring and a mic on their name tag. Voice needs a microphone, P2P online, and HTTPS (or localhost).
+
 ## Make it yours
 
 ```sh

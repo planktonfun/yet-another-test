@@ -14,8 +14,11 @@
 //     prediction.onEventReceived and becomes animation, particles and
 //     sound, so other farmers' actions play out on every screen.
 // ============================================================
+import * as THREE from 'three';
 import { StatelessServerEngine } from '../../server/statelessEngine.ts';
 import { PredictionEngine } from '../netcode/predictionEngine.ts';
+import { ProximityVoice } from '../audio/proximityVoice.ts';
+import { VOICE_PROXIMITY_RADIUS } from '../../shared/domain/voice.ts';
 import { GAME_CONFIG } from '../../config/game.config.ts';
 import {
   generateInitialMap, isTileWalkable, isTillable, RESOURCE_GATHER_RANGE, WORKSTATION_RANGE,
@@ -50,6 +53,10 @@ const WOOD = new Set(['tree', 'pine', 'branch']);
 const STONE = new Set(['rock', 'boulder']);
 const FARM_CMDS = new Set(['till', 'water', 'plant', 'harvest']);
 
+// Astrocade's rules forbid sending microphone audio to other players, so its build turns voice off.
+/* global __ASTROCADE__ */
+const VOICE_ALLOWED = typeof __ASTROCADE__ === 'undefined' || !__ASTROCADE__;
+
 const cleanName = (s) => String(s || '').replace(/[<>&"'`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 14);
 
 export class App {
@@ -66,6 +73,9 @@ export class App {
     this.prediction = null;
     this.localId = 0;
     this.ownActions = []; // this farmer's farm commands, kept until the projection shows them
+    this.voice = null; // the template's ProximityVoice, on the realm's MultiTabNetwork
+    this.voiceAllowed = VOICE_ALLOWED;
+    this.speaking = new Set();
 
     const host = document.getElementById('game') || document.body;
     this.el = el('div', 'app');
@@ -93,6 +103,14 @@ export class App {
     this.rigs = new Rigs(this);
     this.cursor = buildCursor();
     this.stage.scene.add(this.cursor);
+    // how far your voice carries (GAME_CONFIG.voice.proximityRadius tiles)
+    this.voiceRing = new THREE.Mesh(
+      new THREE.RingGeometry(VOICE_PROXIMITY_RADIUS - 0.07, VOICE_PROXIMITY_RADIUS, 96),
+      new THREE.MeshBasicMaterial({ color: '#8fe3b0', transparent: true, opacity: 0.32, depthWrite: false }),
+    );
+    this.voiceRing.rotation.x = -Math.PI / 2;
+    this.voiceRing.visible = false;
+    this.stage.scene.add(this.voiceRing);
     this.input = new Input(this.el, this.ui.touchLayer, {
       touch: this.touch,
       onAction: (d) => this.actionDown(d, true),
@@ -186,6 +204,13 @@ export class App {
     this.prediction.onCommandRejected = (reason) => this.onRejected(reason);
     net.onOnlinePlayerCountChange = () => this.ui.update();
     net.onInternetStatusChange = () => this.ui.update();
+    // proximity voice rides on the same PeerJS mesh as the game state (as in the template's GameView)
+    if (VOICE_ALLOWED) {
+      this.voice = new ProximityVoice(net);
+      this.voice.onStatusChange = (status, error) => this.onVoiceStatus(status, error);
+      this.ui.showVoice(true);
+      if (GAME_CONFIG.voice.enabledByDefault) void this.voice.enable();
+    }
 
     this.ui.hideTitle();
     this.ui.showHud(true);
@@ -207,6 +232,10 @@ export class App {
   leave() {
     this.ui.close(true);
     this.save();
+    if (this.voice) { safe(() => this.voice.destroy()); this.voice = null; }
+    this.ui.showVoice(false);
+    this.voiceRing.visible = false;
+    this.speaking = new Set();
     if (this.prediction) safe(() => this.prediction.multiTab.destroy());
     this.prediction = null;
     this.server = null;
@@ -439,6 +468,31 @@ export class App {
     }
     this.ui.toast(`You are now ${nm}`, 'people');
     this.save();
+  }
+
+  // ---------- proximity voice ----------
+  toggleVoice() {
+    if (!this.voice) {
+      if (!VOICE_ALLOWED) this.ui.toast('Voice chat is off on this platform', 'micOff');
+      return;
+    }
+    void this.voice.toggle();
+  }
+
+  onVoiceStatus(status, error) {
+    this.ui.setVoice(status, error);
+    this.voiceRing.visible = status === 'on';
+    if (status !== 'on') this.speaking = new Set();
+  }
+
+  /** Every UI tick: distances to the other farmers set each voice's volume and pan. */
+  updateVoice() {
+    const voice = this.voice;
+    if (!voice?.enabled) return;
+    const entities = this.prediction.localEntities;
+    voice.update(entities.get(this.localId)?.position, (id) => entities.get(id)?.position);
+    this.speaking = voice.getSpeakingEntityIds(this.localId);
+    this.ui.updateVoice(voice.getPeerStates(), voice.isSelfSpeaking, this.netStatus() === 'online');
   }
 
   // ---------- events from the realm (every farmer's) ----------
@@ -833,6 +887,7 @@ export class App {
     } else if (code === 'KeyI' || code === 'KeyB' || code === 'Tab') this.openBag();
     else if (code === 'Escape' || code === 'KeyM') this.ui.open('menu');
     else if (code === 'KeyF') this.ui.open('farmers');
+    else if (code === 'KeyV') this.toggleVoice();
     else if (code === 'Minus' || code === 'NumpadSubtract') this.zoomBy(1.12);
     else if (code === 'Equal' || code === 'NumpadAdd') this.zoomBy(1 / 1.12);
     else if (code === 'KeyQ') this.selectTool((this.sel + TOOLS.length - 1) % TOOLS.length);
@@ -1038,7 +1093,8 @@ export class App {
       this.projTimer = 0.12;
       this.syncProjection(now);
     }
-    this.rigs.update(dt, this.prediction.localEntities.values(), now);
+    this.rigs.update(dt, this.prediction.localEntities.values(), now, this.speaking);
+    if (this.voiceRing.visible) this.voiceRing.position.set(this.player.pos.x, 0.03, this.player.pos.z);
     // tile cursor in front of the farmer
     const f = this.frontTile();
     this.cursor.visible = !paused && !!f && this.scene.inb(f[0], f[1]);
@@ -1047,6 +1103,7 @@ export class App {
     this.hudTimer -= dt;
     if (this.hudTimer <= 0) {
       this.hudTimer = 0.1;
+      this.updateVoice();
       this.ui.update();
       this.ui.setActionIcon(this.preview());
       this.applyDay();
@@ -1127,6 +1184,7 @@ export class App {
     this.destroyed = true;
     cancelAnimationFrame(this.raf);
     for (const [t, ev, fn] of this.listeners) t.removeEventListener(ev, fn);
+    if (this.voice) safe(() => this.voice.destroy());
     if (this.prediction) safe(() => this.prediction.multiTab.destroy());
     this.input.dispose();
     if (this.editor) this.editor.dispose();

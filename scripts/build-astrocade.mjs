@@ -46,16 +46,25 @@ const VENDOR = {
   peerjs: '../vendor/peerjs.min.js',
   protobufjs: '../vendor/protobuf.min.js',
 };
+// Voice chat is off on Astrocade (its rules forbid sending microphone audio to other players and
+// raw getUserMedia), so the template's ProximityVoice is left out of that build entirely.
+const VOICE_STUB = `export class ProximityVoice {
+  constructor() { throw new Error('Proximity voice is not part of the Astrocade build'); }
+}`;
 const astrocade = {
   name: 'astrocade',
   setup(b) {
     b.onResolve({ filter: /^(three|peerjs|protobufjs)$/ }, (a) => ({ path: VENDOR[a.path], external: true }));
+    b.onResolve({ filter: /audio\/proximityVoice\.ts$/ }, (a) => ({ path: a.path, namespace: 'voice-off' }));
+    b.onLoad({ filter: /.*/, namespace: 'voice-off' }, () => ({ contents: VOICE_STUB, loader: 'js' }));
   },
 };
 await esbuild.build({
   entryPoints: [path.join(root, 'src/client/three/app.js')],
   outfile: path.join(out, 'src/sunpatch.js'),
-  bundle: true, format: 'esm', minify: false, target: 'es2020', charset: 'utf8', define,
+  bundle: true, format: 'esm', minify: false, target: 'es2020', charset: 'utf8',
+  // Astrocade's rules forbid sending microphone audio to other players: voice chat is off there.
+  define: { ...define, __ASTROCADE__: 'true' },
   plugins: [astrocade],
   banner: {
     js: '// Sunpatch Acres — the three.js client and the template engine/netcode in one ES module.\n'

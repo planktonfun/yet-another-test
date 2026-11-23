@@ -8,6 +8,7 @@
 // others go through exactly the same code, so what you see another
 // farmer do is what they did.
 // ============================================================
+import * as THREE from 'three';
 import { Player } from './player.js';
 import { el } from './util.js';
 
@@ -51,6 +52,7 @@ export class Rigs {
   remove(id) {
     const r = this.rigs.get(id);
     if (!r) return;
+    if (r.ring) { this.app.stage.scene.remove(r.ring); r.ring.geometry.dispose(); r.ring.material.dispose(); }
     if (!r.local) r.p.dispose(this.app.stage.scene);
     if (r.tag) r.tag.remove();
     this.rigs.delete(id);
@@ -62,7 +64,25 @@ export class Rigs {
     if (r && !r.p.busy()) r.p.startAction(kind);
   }
 
-  update(dt, entities, now) {
+  /** A pulsing ring at the feet of a farmer who is talking (proximity voice). */
+  speakRing(r, on, t) {
+    if (!on && !r.ring) return;
+    if (!r.ring) {
+      r.ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.42, 0.55, 40),
+        new THREE.MeshBasicMaterial({ color: '#4fdc8f', transparent: true, opacity: 0.85, depthWrite: false }),
+      );
+      r.ring.rotation.x = -Math.PI / 2;
+      this.app.stage.scene.add(r.ring);
+    }
+    r.ring.visible = on;
+    if (on) {
+      r.ring.position.set(r.p.pos.x, 0.04, r.p.pos.z);
+      r.ring.scale.setScalar(1 + Math.sin(t * 9) * 0.12);
+    }
+  }
+
+  update(dt, entities, now, speaking = new Set()) {
     const app = this.app;
     const live = new Set();
     for (const ent of entities) {
@@ -106,7 +126,9 @@ export class Rigs {
       p.dir4 = [Math.round(Math.sin(p.faceTarget)), Math.round(Math.cos(p.faceTarget))];
       p.update(dt);
 
+      this.speakRing(r, speaking.has(ent.id), now / 1000);
       if (r.tag) {
+        r.tag.classList.toggle('speaking', speaking.has(ent.id));
         const name = ent.appearance.name || 'Farmer';
         if (r.name !== name) { r.name = name; r.tag.textContent = name; }
         const s = app.stage.project(nx, 2.25, nz);

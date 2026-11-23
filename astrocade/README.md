@@ -56,6 +56,9 @@ Farm Look panel tunes the farmer's and the roof's colours.
   tilling the same tile).
 - **Movement:** tile-step `move` commands → `path_committed` events, interpolated by the ECS
   movement system on every client.
+- **Voice:** the template's proximity voice chat is left out of this build — Astrocade's rules do
+  not allow sending a player's microphone audio to other players (it is in the repository build).
+
 
 ## Code structure
 

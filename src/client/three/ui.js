@@ -11,6 +11,7 @@ import { CROPS, ITEMS, SEASONS, TOOLS, RECIPE_LIST, MERCHANT_LINES } from './pal
 import { el, formatGold, formatClock } from './util.js';
 import { GAME_CONFIG } from '../../config/game.config.ts';
 import { seedPrice, isShippable, SEASON_NAMES } from '../../shared/domain/farming.ts';
+import { VOICE_PROXIMITY_RADIUS } from '../../shared/domain/voice.ts';
 
 const TOOL_ICON = { hoe: 'hoe', can: 'can', axe: 'axe', pick: 'pick', seeds: 'seeds' };
 const W_ICON = { sun: 'sun', rain: 'rain', snow: 'snow' };
@@ -38,6 +39,10 @@ export class UI {
         <div class="cc-row"><span class="cc-season"></span><span class="cc-day"></span><span class="cc-weather"></span></div>
         <div class="cc-time"></div>
         <div class="energy"><span class="en-icon">${icon('energy')}</span><div class="en-bar"><i></i></div></div>
+      </div>
+      <div class="voice-box hidden">
+        <button class="rbtn voice-btn" aria-label="Proximity voice chat [V]">${icon('micOff')}</button>
+        <div class="voice-panel hidden"></div>
       </div>
       <div class="top-right">
         <button class="rbtn bag-btn" aria-label="Backpack">${icon('bag')}</button>
@@ -72,6 +77,7 @@ export class UI {
     this.q('.bag-btn').addEventListener('click', () => { this.tap(); this.app.openBag(); });
     this.q('.menu-btn').addEventListener('click', () => { this.tap(); this.open('menu'); });
     this.q('.farm-pill').addEventListener('click', () => { this.tap(); this.open('farmers'); });
+    this.q('.voice-btn').addEventListener('click', () => { this.tap(); this.app.toggleVoice(); });
     const ab = this.actionBtn;
     ab.addEventListener('pointerdown', (e) => { e.preventDefault(); ab.classList.add('down'); this.app.actionDown(true); });
     const up = () => { ab.classList.remove('down'); this.app.actionDown(false); };
@@ -220,6 +226,48 @@ export class UI {
     }
   }
 
+  // ---------- proximity voice (the template's ProximityVoice) ----------
+  showVoice(on) {
+    this.q('.voice-box').classList.toggle('hidden', !on);
+    if (!on) this.setVoice('off', null);
+  }
+
+  setVoice(status, error) {
+    const b = this.q('.voice-btn');
+    b.classList.toggle('on', status === 'on');
+    b.classList.toggle('wait', status === 'requesting-mic');
+    b.classList.toggle('error', status === 'error');
+    b.innerHTML = icon(status === 'on' ? 'mic' : 'micOff');
+    b.setAttribute('aria-pressed', String(status === 'on'));
+    const panel = this.q('.voice-panel');
+    if (status === 'requesting-mic') {
+      panel.classList.remove('hidden');
+      panel.innerHTML = `<div class="vp-note">Waiting for microphone permission…</div>`;
+    } else if (status !== 'on') {
+      panel.classList.add('hidden');
+      b.classList.remove('speaking');
+    }
+    if (status === 'on') this.toast(`Voice on — farmers within ${VOICE_PROXIMITY_RADIUS} tiles can hear you`, 'mic', 2.6);
+    if (status === 'error' && error) this.toast(error, 'micOff', 4);
+  }
+
+  /** Who is in earshot, how loud, and who is talking (from ProximityVoice.getPeerStates). */
+  updateVoice(peers, selfSpeaking, online) {
+    this.q('.voice-btn').classList.toggle('speaking', selfSpeaking);
+    const panel = this.q('.voice-panel');
+    const inRange = peers.filter((p) => p.volume > 0).sort((a, b) => b.volume - a.volume);
+    const far = peers.length - inRange.length;
+    let h = online ? '' : `<div class="vp-note warn">P2P is offline — voice reconnects when it's back.</div>`;
+    if (!inRange.length) {
+      h += `<div class="vp-note">No one in earshot (${VOICE_PROXIMITY_RADIUS} tiles).${far ? ` ${far} in voice farther away.` : ''}</div>`;
+    } else {
+      h += inRange.slice(0, 5).map((p) => `<div class="vp-row"><span class="vp-dot ${p.speaking ? 'on' : p.connected ? '' : 'wait'}"></span><span class="vp-name">${escapeHtml(p.name)}</span><span class="vp-vol"><i style="width:${Math.round(p.volume * 100)}%"></i></span></div>`).join('');
+      if (far) h += `<div class="vp-note">+${far} farther away</div>`;
+    }
+    if (panel.dataset.h !== h) { panel.dataset.h = h; panel.innerHTML = h; }
+    panel.classList.remove('hidden');
+  }
+
   // ---------- edit mode ----------
   showEditPill(on, label = '') {
     this.q('.edit-pill').classList.toggle('hidden', !on);
@@ -324,7 +372,8 @@ export class UI {
           <p><b>${icon('hand')} Harvest</b> ripe crops and drop them in the <b>${icon('ship')} shipping bin</b> — the gold arrives at dawn.</p>
           <p><b>${icon('axe')} Chop</b> trees and branches, <b>${icon('pick')} break</b> rocks; they grow back after a while. Cook and craft at the <b>${icon('craft')} workbench</b>.</p>
           <p><b>${icon('energy')} Energy</b> drops as you work and slowly comes back; eat crops or dishes from the backpack to recover faster. You can give items to farmers standing near you.</p>
-          <p class="keys">${this.touch ? 'Drag on the left to walk · big button to work · tap a tile to walk there and work it · pinch to zoom' : 'WASD / arrows walk · Space or E work · 1–5 tools · I backpack · F farmers · Esc menu · wheel zoom · click a tile to walk there and work it'}</p>
+          ${this.app.voiceAllowed ? `<p><b>${icon('mic')} Proximity voice:</b> tap the microphone (or press V) to talk — farmers hear you louder the closer you stand, and not at all beyond ${VOICE_PROXIMITY_RADIUS} tiles.</p>` : ''}
+          <p class="keys">${this.touch ? 'Drag on the left to walk · big button to work · tap a tile to walk there and work it · pinch to zoom' : 'WASD / arrows walk · Space or E work · 1–5 tools · I backpack · F farmers · V voice · Esc menu · wheel zoom · click a tile to walk there and work it'}</p>
         </div>`;
         break;
       }
