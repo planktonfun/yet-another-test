@@ -8,8 +8,31 @@ import { EventStore } from './eventStore.ts';
 import { type ClientCommand, type ServerEvent } from '../shared/protocol/schema.ts';
 import { SPELLS } from '../shared/domain/spells.ts';
 import { RECIPES } from '../shared/domain/recipes.ts';
-import { generateInitialMap, isTileWalkable, RESOURCE_GATHER_RANGE, type ResourceNode } from '../shared/domain/map.ts';
-import { canCastSpell, projectState } from '../shared/ecs/projector.ts';
+import {
+  generateInitialMap,
+  isTileWalkable,
+  isTillable,
+  RESOURCE_GATHER_RANGE,
+  WORKSTATION_RANGE,
+  type ResourceNode,
+  type WorkstationType,
+} from '../shared/domain/map.ts';
+import { ITEMS } from '../shared/domain/items.ts';
+import { CROPS } from '../shared/domain/crops.ts';
+import {
+  FARM_ACTIONS,
+  cropAge,
+  dayIndex,
+  isShippable,
+  isShopOpen,
+  plotKey,
+  seedPrice,
+  seedsForSale,
+  shippingValue,
+  weatherOf,
+  type FarmActionKind,
+} from '../shared/domain/farming.ts';
+import { canCastSpell, projectState, type ProjectedState } from '../shared/ecs/projector.ts';
 import { serializeEntitiesToBinary } from '../shared/ecs/binarySerializer.ts';
 import { GAME_CONFIG } from '../config/game.config.ts';
 
@@ -83,13 +106,12 @@ export class StatelessServerEngine {
   }
 
   private createInitialEntities(): Entity[] {
-    const player: Entity = {
+    // Every farmer who joins the realm is a copy of this template (see registerPlayer).
+    const farmer: Entity = {
       id: 1,
       mask:
         COMPONENT_MASK.POSITION |
-        COMPONENT_MASK.HEALTH |
         COMPONENT_MASK.MANA |
-        COMPONENT_MASK.SPELLBOOK |
         COMPONENT_MASK.INVENTORY |
         COMPONENT_MASK.CRAFTING |
         COMPONENT_MASK.APPEARANCE,
@@ -102,36 +124,23 @@ export class StatelessServerEngine {
         moving: false,
         dir: 'down',
       },
-      health: {
-        current: GAME_CONFIG.player.maxHp,
-        max: GAME_CONFIG.player.maxHp,
-      },
+      // energy for farm work
       mana: {
         current: GAME_CONFIG.player.maxMp,
         max: GAME_CONFIG.player.maxMp,
         regenRatePerSec: GAME_CONFIG.player.manaRegenPerSec,
         lastRegenTimestamp: Date.now(),
       },
-      spellbook: {
-        knownSpells: ['fireball', 'frostnova', 'blink', 'restoration', 'meteor'],
-        lastCastTimestamps: {},
-        activeCast: null,
-      },
       inventory: {
         maxSlots: GAME_CONFIG.player.inventorySlots,
-        slots: [
-          { itemId: 'iron_ore', quantity: 6 },
-          { itemId: 'oak_wood', quantity: 4 },
-          { itemId: 'moonstone', quantity: 3 },
-          { itemId: 'health_elixir', quantity: 2 },
-        ],
+        slots: GAME_CONFIG.player.startingInventory.map((slot) => ({ ...slot })),
       },
       crafting: {
         activeJob: null,
       },
       appearance: {
-        name: 'AetherMage',
-        classType: 'mage',
+        name: 'Farmer',
+        classType: 'artisan',
         skinTone: 1,
         hairStyle: 1,
         hairColor: 2,
@@ -139,103 +148,7 @@ export class StatelessServerEngine {
       },
     };
 
-    // Simulated traveling peer player in the MMORPG sandbox
-    const traveler: Entity = {
-      id: 2,
-      mask:
-        COMPONENT_MASK.POSITION |
-        COMPONENT_MASK.HEALTH |
-        COMPONENT_MASK.APPEARANCE |
-        COMPONENT_MASK.INVENTORY,
-      position: {
-        x: 17,
-        y: 12,
-        targetX: 17,
-        targetY: 12,
-        speed: 3.5,
-        moving: false,
-        dir: 'left',
-      },
-      health: {
-        current: 100,
-        max: 100,
-      },
-      appearance: {
-        name: 'Knight Roland',
-        classType: 'knight',
-        skinTone: 2,
-        hairStyle: 0,
-        hairColor: 1,
-        outfitColor: 1,
-      },
-      inventory: {
-        maxSlots: 16,
-        slots: [
-          { itemId: 'steel_sword', quantity: 1 },
-          { itemId: 'iron_ingot', quantity: 5 },
-        ],
-      },
-    };
-
-    // Practice Training Dummy in the arena
-    const dummy: Entity = {
-      id: 10,
-      mask:
-        COMPONENT_MASK.POSITION |
-        COMPONENT_MASK.HEALTH |
-        COMPONENT_MASK.COMBAT,
-      position: {
-        x: 19,
-        y: 10,
-        targetX: 19,
-        targetY: 10,
-        speed: 0,
-        moving: false,
-        dir: 'down',
-      },
-      health: {
-        current: 300,
-        max: 300,
-      },
-      combat: {
-        isEnemy: true,
-        enemyType: 'dummy',
-        lastAttackTimestamp: 0,
-        spawnX: 19,
-        spawnY: 10,
-      },
-    };
-
-    // Forest Goblin Scout in the east
-    const goblin: Entity = {
-      id: 11,
-      mask:
-        COMPONENT_MASK.POSITION |
-        COMPONENT_MASK.HEALTH |
-        COMPONENT_MASK.COMBAT,
-      position: {
-        x: 23,
-        y: 8,
-        targetX: 23,
-        targetY: 8,
-        speed: 2.2,
-        moving: false,
-        dir: 'down',
-      },
-      health: {
-        current: 80,
-        max: 80,
-      },
-      combat: {
-        isEnemy: true,
-        enemyType: 'goblin',
-        lastAttackTimestamp: 0,
-        spawnX: 23,
-        spawnY: 8,
-      },
-    };
-
-    return [player, traveler, dummy, goblin];
+    return [farmer];
   }
 
   /**
@@ -492,33 +405,157 @@ export class StatelessServerEngine {
       case 'use_item': {
         const itemId = cmd.itemId || '';
         const slot = entity.inventory?.slots.find((item) => item.itemId === itemId);
-        const canUse = itemId === 'health_elixir'
-          ? !!entity.health && entity.health.current < entity.health.max
-          : itemId === 'mana_potion'
-            ? !!entity.mana && entity.mana.current < entity.mana.max
-            : false;
-        if (!slot || slot.quantity < 1 || !canUse) {
-          return { success: false, reason: 'Item cannot be used right now' };
+        const effect = ITEMS[itemId]?.effect;
+        if (!slot || slot.quantity < 1 || !effect?.energy) {
+          return { success: false, reason: 'That cannot be eaten' };
+        }
+        if (!entity.mana || entity.mana.current >= entity.mana.max) {
+          return { success: false, reason: 'Already full of energy' };
         }
         const event = this.eventStore.append({
           type: 'item_used',
           entityId: cmd.entityId,
           itemId,
           quantity: 1,
+          startedAt: now,
         });
-        if (itemId === 'health_elixir' && entity.health?.current === 0 && entity.health.max > 0) {
-          this.eventStore.append({
-            type: 'entity_respawned',
-            entityId: cmd.entityId,
-            value: Math.min(50, entity.health.max),
-          });
-        }
+        return { success: true, event };
+      }
+
+      case 'till':
+      case 'water':
+      case 'plant':
+      case 'harvest':
+        return this.processFarmAction(cmd.type, cmd, entity, currentState, now);
+
+      case 'ship': {
+        const itemId = cmd.itemId || '';
+        const have = this.countItem(entity, itemId);
+        const quantity = Math.min(have, Math.max(1, Math.floor(cmd.batchSize || 1)));
+        if (!isShippable(itemId) || quantity < 1) return { success: false, reason: 'Nothing to ship' };
+        if (!this.isNearWorkstation(entity, 'shipping_bin')) return { success: false, reason: 'Walk up to the shipping bin first' };
+        const event = this.eventStore.append({
+          type: 'ship_committed',
+          entityId: cmd.entityId,
+          itemId,
+          quantity,
+          value: shippingValue(itemId, quantity),
+          startedAt: now,
+        });
+        return { success: true, event };
+      }
+
+      case 'buy': {
+        const itemId = cmd.itemId || '';
+        const quantity = Math.min(99, Math.max(1, Math.floor(cmd.batchSize || 1)));
+        if (!seedsForSale(dayIndex(now)).includes(itemId)) return { success: false, reason: 'Juniper does not sell that this season' };
+        if (!isShopOpen(now)) return { success: false, reason: 'The stall is closed (open 6 AM – 10 PM)' };
+        if (!this.isNearWorkstation(entity, 'market_stall')) return { success: false, reason: "Walk up to Juniper's stall first" };
+        const cost = seedPrice(itemId) * quantity;
+        if (this.countItem(entity, 'gold') < cost) return { success: false, reason: 'Not enough gold' };
+        if (!this.hasRoomFor(entity, itemId)) return { success: false, reason: 'Your backpack is full' };
+        const event = this.eventStore.append({
+          type: 'buy_committed',
+          entityId: cmd.entityId,
+          itemId,
+          quantity,
+          value: cost,
+          startedAt: now,
+        });
         return { success: true, event };
       }
 
       default:
         return { success: false, reason: 'Unsupported command type' };
     }
+  }
+
+  private countItem(entity: Entity, itemId: string): number {
+    return entity.inventory?.slots.find((slot) => slot.itemId === itemId)?.quantity ?? 0;
+  }
+
+  private hasRoomFor(entity: Entity, itemId: string): boolean {
+    const inv = entity.inventory;
+    return !!inv && (inv.slots.some((slot) => slot.itemId === itemId) || inv.slots.length < inv.maxSlots);
+  }
+
+  /** Farmers act from where they stand, or where their committed step ends. */
+  private standingTile(entity: Entity): { x: number; y: number } | null {
+    if (!entity.position) return null;
+    return { x: entity.position.targetX ?? entity.position.x, y: entity.position.targetY ?? entity.position.y };
+  }
+
+  private isNearWorkstation(entity: Entity, type: WorkstationType): boolean {
+    const at = this.standingTile(entity);
+    const station = this.mapData.workstations.find((w) => w.type === type);
+    return !!at && !!station && Math.hypot(station.x - at.x, station.y - at.y) <= WORKSTATION_RANGE;
+  }
+
+  /**
+   * Till / water / plant / harvest: validate against the projected farm, then commit a timed
+   * event. Every client animates the farmer's swing from it and changes the soil at impact.
+   */
+  private processFarmAction(
+    kind: FarmActionKind,
+    cmd: ClientCommand,
+    entity: Entity,
+    currentState: ProjectedState,
+    now: number
+  ): { success: boolean; event?: ServerEvent; reason?: string } {
+    const x = Math.round(cmd.targetX ?? NaN);
+    const y = Math.round(cmd.targetY ?? NaN);
+    const at = this.standingTile(entity);
+    if (!at || !Number.isFinite(x) || !Number.isFinite(y)) return { success: false, reason: 'No tile to work' };
+    if (Math.hypot(x - at.x, y - at.y) > RESOURCE_GATHER_RANGE) return { success: false, reason: 'Too far away (stand next to the tile)' };
+    if (entity.activeAction || entity.activeGather) return { success: false, reason: 'Still busy with the last action' };
+    const def = FARM_ACTIONS[kind];
+    if ((entity.mana?.current ?? 0) < def.energy) return { success: false, reason: 'Too tired… eat something to restore energy' };
+    const plot = currentState.plots.get(plotKey(x, y));
+    if (plot && now < plot.busyUntil) return { success: false, reason: 'Another farmer is working that soil' };
+    let itemId: string | undefined;
+    let quantity: number | undefined;
+    switch (kind) {
+      case 'till':
+        if (!isTillable(x, y, this.mapData)) return { success: false, reason: 'That ground cannot be tilled' };
+        if (plot?.tilled) return { success: false, reason: 'Already tilled' };
+        break;
+      case 'water': {
+        if (!plot?.tilled) return { success: false, reason: 'Till the soil first' };
+        const today = dayIndex(now);
+        if (weatherOf(today) === 'rain') return { success: false, reason: 'The rain is watering the farm today' };
+        if (plot.wateredDays.includes(today)) return { success: false, reason: 'Already watered today' };
+        break;
+      }
+      case 'plant': {
+        itemId = cmd.itemId || '';
+        const cropId = ITEMS[itemId]?.cropId;
+        if (!cropId || this.countItem(entity, itemId) < 1) return { success: false, reason: 'No seeds of that kind' };
+        if (!plot?.tilled) return { success: false, reason: 'Till the soil first' };
+        if (plot.crop) return { success: false, reason: 'Something is already growing there' };
+        break;
+      }
+      case 'harvest': {
+        if (!plot?.crop) return { success: false, reason: 'Nothing to harvest' };
+        const crop = CROPS[plot.crop.cropId];
+        if (!crop || cropAge(plot, now) < crop.days) return { success: false, reason: 'Not ripe yet' };
+        if (!this.hasRoomFor(entity, crop.id)) return { success: false, reason: 'Your backpack is full' };
+        itemId = crop.id;
+        quantity = crop.regrow > 0 && Math.random() < 0.25 ? 2 : 1;
+        break;
+      }
+    }
+    const event = this.eventStore.append({
+      type: `${kind}_committed` as ServerEvent['type'],
+      entityId: cmd.entityId,
+      targetX: x,
+      targetY: y,
+      startedAt: now,
+      durationMs: def.durationMs,
+      manaCost: def.energy,
+      itemId,
+      quantity,
+    });
+    return { success: true, event };
   }
 
   /**

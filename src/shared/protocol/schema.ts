@@ -55,7 +55,20 @@ root.add(EventMessage);
 export { root };
 
 export interface ClientCommand {
-  type: 'cast_spell' | 'move' | 'gather' | 'craft' | 'trade' | 'use_item';
+  type:
+    | 'cast_spell'
+    | 'move'
+    | 'gather'
+    | 'craft'
+    | 'trade'
+    | 'use_item'
+    // farming (targetX/targetY = the tile; itemId = seed / item; batchSize = quantity)
+    | 'till'
+    | 'water'
+    | 'plant'
+    | 'harvest'
+    | 'ship'
+    | 'buy';
   entityId: number;
   spellId?: string;
   targetX?: number;
@@ -87,7 +100,15 @@ export interface ServerEvent {
     | 'gather_committed'
     | 'craft_committed'
     | 'trade_committed'
-    | 'item_used';
+    | 'item_used'
+    // farming: timed actions on a tile (startedAt + durationMs, like gather_committed)
+    | 'till_committed'
+    | 'water_committed'
+    | 'plant_committed'
+    | 'harvest_committed'
+    // market: items leave at once; shipped goods pay `value` gold at the next dawn
+    | 'ship_committed'
+    | 'buy_committed';
   entityId: number;
   spellId?: string;
   targetX?: number;

@@ -28,23 +28,23 @@
 export const GAME_CONFIG = {
   game: {
     /** Display name shown on the title screen, HUD, and browser tab. */
-    name: 'Aetheria',
+    name: 'Sunpatch Acres',
     /** Full title used in <title> and meta tags. */
-    title: 'Aetheria: Micro MMORPG Sandbox',
+    title: 'Sunpatch Acres: Co-op Farming Realm',
     /** Short subtitle under the title lockup. */
-    tagline: 'Micro MMORPG Sandbox',
+    tagline: 'Cozy co-op farming realm',
     /** One-line description used in meta tags and docs. */
     description:
       'Retro pixel MMORPG sandbox featuring commit-first event-sourcing, optimistic client prediction, pure timestamp spell casting, and ECS binary state serialization.',
     /** Realm name shown in the title-screen status pill. */
-    realmName: 'AETHERIA PRIME',
+    realmName: 'SUNPATCH ACRES',
     /** Package / project slug (mirrors template.config.json + package.json). */
-    slug: 'micro-mmorpg-template',
+    slug: 'sunpatch-acres',
   },
 
   theme: {
     /** Primary accent (hex) — used for glows and highlights. */
-    accent: '#22d3ee',
+    accent: '#6dbb4a',
     /** Secondary accent (hex). */
     accentSecondary: '#3b82f6',
     /** Page background (hex). */
@@ -59,24 +59,31 @@ export const GAME_CONFIG = {
   },
 
   player: {
-    /** Spawn tile. Must be walkable in src/shared/domain/map.ts. */
-    startX: 15,
-    startY: 12,
+    /** Spawn tile: just below the farmhouse door. Must be walkable in src/shared/domain/map.ts. */
+    startX: 6,
+    startY: 8,
     /** Movement speed in tiles/second. */
     speed: 4.2,
     maxHp: 100,
+    /** Energy: farming actions spend it, food restores it (the template's mana component). */
     maxMp: 100,
-    /** Mana regenerated per second (projected from timestamps, no timers). */
-    manaRegenPerSec: 5,
-    /** Inventory slots per player. */
-    inventorySlots: 16,
+    /** Energy regenerated per second (projected from timestamps, no timers). */
+    manaRegenPerSec: 0.5,
+    /** Inventory slots per farmer. */
+    inventorySlots: 24,
+    /** What every farmer arrives with. */
+    startingInventory: [
+      { itemId: 'gold', quantity: 300 },
+      { itemId: 'turnip_seed', quantity: 10 },
+      { itemId: 'carrot_seed', quantity: 5 },
+    ],
   },
 
   netcode: {
     /** Default multiplayer room. Override per-URL with ?room=your-room. */
-    defaultRoom: 'aetheria-realm-v1',
+    defaultRoom: 'sunpatch-acres-v1',
     /** Prefix for BroadcastChannel / localStorage keys. Keep unique per game. */
-    channelPrefix: 'aetheria',
+    channelPrefix: 'sunpatch_acres',
     /** Simulated network latency in ms (PredictionEngine default). */
     defaultPingMs: 120,
     /**

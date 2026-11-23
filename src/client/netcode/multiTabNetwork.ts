@@ -19,13 +19,11 @@ export interface MultiTabPeer {
   isHost?: boolean;
   /** Whether this player has joined proximity voice. */
   voiceEnabled?: boolean;
-  /** False for join-only peers, which never become the realm authority. */
-  canLead?: boolean;
 }
 
 export type MultiTabMessage =
-  | { type: 'hello'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; isHost?: boolean; voiceEnabled?: boolean; canLead?: boolean }
-  | { type: 'heartbeat'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; isHost?: boolean; voiceEnabled?: boolean; canLead?: boolean }
+  | { type: 'hello'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; isHost?: boolean; voiceEnabled?: boolean }
+  | { type: 'heartbeat'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; isHost?: boolean; voiceEnabled?: boolean }
   | { type: 'goodbye'; msgId: string; tabId: string; entityId: number }
   | { type: 'binary_command'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; requestId: string; binary: Uint8Array | number[] }
   | { type: 'command_rejected'; msgId: string; tabId: string; targetTabId: string; requestId: string; reason: string }
@@ -39,8 +37,6 @@ export type MultiTabMessage =
       entities: Entity[];
       events: Array<Uint8Array | number[]>;
       resourceNodes?: Array<{ id: string; lastHarvestTimestamp: number; nextRespawnTimestamp: number }>;
-      /** Optional game-defined state snapshot (plain JSON) for games that sync state instead of full event logs. */
-      state?: unknown;
     }
   | { type: 'bot_spawn_request'; msgId: string; tabId: string; entity: Entity }
   | { type: 'bot_spawn'; msgId: string; tabId: string; entity: Entity }
@@ -50,54 +46,12 @@ export type DistributiveOmit<T, K extends keyof any> = T extends any ? Omit<T, K
 
 export type InternetStatus = 'disabled' | 'connecting' | 'online' | 'error';
 
-/** Binary wire codec for one game's commands and events. */
-export interface WireCodec<C, E> {
-  encodeCommand(cmd: C): Uint8Array;
-  decodeCommand(bytes: Uint8Array): C;
-  encodeEvent(evt: E): Uint8Array;
-  decodeEvent(bytes: Uint8Array): E;
-}
-
-/**
- * Optional settings so another game can reuse this transport. Every field
- * defaults to the template's behaviour (Aetheria room, protobuf schema).
- */
-export interface MultiTabNetworkOptions<C, E> {
-  /** Room id; defaults to `?room=` or GAME_CONFIG.netcode.defaultRoom. */
-  roomId?: string;
-  /** Namespace for BroadcastChannel / localStorage keys. */
-  channelPrefix?: string;
-  /** Command/event codec; defaults to the shared protobuf schema. */
-  codec?: WireCodec<C, E>;
-  /** Display name announced to peers. */
-  name?: string;
-  classType?: MultiTabPeer['classType'];
-  /** Stable player id (1000-65535) to reuse when no other local tab holds it. */
-  preferredEntityId?: number;
-  /** 'auto' claims the room host id when free; 'join' only connects to an existing host. */
-  role?: 'auto' | 'join';
-}
-
-const DEFAULT_CODEC: WireCodec<ClientCommand, ServerEvent> = { encodeCommand, decodeCommand, encodeEvent, decodeEvent };
-
-/** localStorage, or null where it is missing or throws (sandboxed iframes without allow-same-origin). */
-function safeStorage(): Storage | null {
-  try {
-    if (typeof localStorage === 'undefined') return null;
-    const storage = localStorage;
-    storage.getItem('__probe__');
-    return storage;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * P2P Realm Coordinator using PeerJS (WebRTC DataChannel mesh)
  * with BroadcastChannel zero-latency local fallback.
  * The Host peer acts as the authoritative realm simulator.
  */
-export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
+export class MultiTabNetwork {
   private channel: BroadcastChannel | null = null;
   private peer: Peer | null = null;
   private peerConnections: Map<string, DataConnection> = new Map();
@@ -108,11 +62,6 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
   public tabId: string;
   public peerId: string = '';
   public roomId: string;
-  public readonly channelPrefix: string;
-  public readonly role: 'auto' | 'join';
-  /** Join-only tabs never take the authority role. */
-  public readonly canLead: boolean;
-  private readonly codec: WireCodec<C, E>;
   public localEntityId: number;
   public localName: string;
   public localClass: MultiTabPeer['classType'];
@@ -123,59 +72,49 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
   public peers: Map<string, MultiTabPeer> = new Map();
   public bots: Map<number, Entity> = new Map();
 
-  public onRemoteCommand?: (cmd: C, peer: MultiTabPeer, requestId: string) => void;
-  public onRemoteEvent?: (evt: E, peer: MultiTabPeer) => void;
+  public onRemoteCommand?: (cmd: ClientCommand, peer: MultiTabPeer, requestId: string) => void;
+  public onRemoteEvent?: (evt: ServerEvent, peer: MultiTabPeer) => void;
   public onCommandRejected?: (requestId: string, reason: string) => void;
   public onPeerChange?: (peerCount: number, peers: MultiTabPeer[]) => void;
   public onSyncRequest?: (requesterTabId: string) => void;
   public onSyncSnapshot?: (
     entities: Entity[],
-    events: E[],
-    resourceNodes?: Array<{ id: string; lastHarvestTimestamp: number; nextRespawnTimestamp: number }>,
-    state?: unknown
+    events: ServerEvent[],
+    resourceNodes?: Array<{ id: string; lastHarvestTimestamp: number; nextRespawnTimestamp: number }>
   ) => void;
   public onBotSpawn?: (entity: Entity) => void;
   public onInternetStatusChange?: (status: InternetStatus) => void;
   public onOnlinePlayerCountChange?: (count: number) => void;
   /** Fired whenever a (new) PeerJS peer finishes connecting to the signaling server. */
   public onPeerOpen?: (peer: Peer) => void;
-  /** 'join' role only: the room has no host to connect to. */
-  public onHostUnavailable?: () => void;
 
   private heartbeatInterval: ReturnType<typeof setInterval> | null = null;
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
   private beforeUnloadHandler: (() => void) | null = null;
 
-  constructor(options: MultiTabNetworkOptions<C, E> = {}) {
+  constructor() {
     this.tabId = `tab_${this.randomHex(10)}`;
-    this.channelPrefix = options.channelPrefix || GAME_CONFIG.netcode.channelPrefix;
-    this.codec = (options.codec || DEFAULT_CODEC) as unknown as WireCodec<C, E>;
-    this.role = options.role || 'auto';
-    this.canLead = this.role !== 'join';
 
-    // Resolve room ID from the options, the URL query (?room=...) or a stable shared default room
-    const cleanRoom = (raw: string) => raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
-    if (options.roomId) {
-      this.roomId = cleanRoom(options.roomId) || GAME_CONFIG.netcode.defaultRoom;
-    } else if (typeof window !== 'undefined') {
+    // Resolve room ID from URL query (?room=...) or default to a stable shared room
+    if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const rawRoom = params.get('room') || GAME_CONFIG.netcode.defaultRoom;
-      this.roomId = cleanRoom(rawRoom) || GAME_CONFIG.netcode.defaultRoom;
+      this.roomId = rawRoom.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || GAME_CONFIG.netcode.defaultRoom;
     } else {
       this.roomId = GAME_CONFIG.netcode.defaultRoom;
     }
 
-    this.localEntityId = this.registerThisTab(options.preferredEntityId);
+    this.localEntityId = this.registerThisTab();
 
     const classOptions: MultiTabPeer['classType'][] = ['mage', 'knight', 'ranger', 'artisan'];
-    this.localClass = options.classType || classOptions[Math.floor(Math.random() * classOptions.length)];
-    this.localName = options.name || `Traveler ${this.localEntityId.toString(36).slice(-5)}`;
+    this.localClass = classOptions[Math.floor(Math.random() * classOptions.length)];
+    this.localName = `Traveler ${this.localEntityId.toString(36).slice(-5)}`;
 
     if (typeof window !== 'undefined') {
       // 1. Local sub-millisecond tab communication via BroadcastChannel
       if ('BroadcastChannel' in window) {
         try {
-          this.channel = new BroadcastChannel(`${this.channelPrefix}_bc_${this.roomId}`);
+          this.channel = new BroadcastChannel(`${GAME_CONFIG.netcode.channelPrefix}_bc_${this.roomId}`);
           this.channel.onmessage = (event: MessageEvent<MultiTabMessage>) => this.handleMessage(event.data, 'local');
         } catch (err) {
           console.warn('BroadcastChannel initialization failed:', err);
@@ -197,7 +136,6 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
           classType: this.localClass,
           isHost: this.isHost,
           voiceEnabled: this.localVoiceEnabled,
-          canLead: this.canLead,
         });
         this.broadcast(heartbeat);
         this.broadcastP2P(heartbeat);
@@ -235,26 +173,12 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
   }
 
   public get isLeader(): boolean {
-    if (!this.canLead) return false;
     if (this.isHost) return true;
     const hasKnownHost = Array.from(this.peers.values()).some((p) => p.isHost);
     if (hasKnownHost) return false;
-    // Fallback if host disconnected: lowest entity ID among active peers that may lead
-    const minId = Math.min(
-      this.localEntityId,
-      ...Array.from(this.peers.values(), (p) => (p.canLead === false ? Infinity : p.entityId))
-    );
+    // Fallback if host disconnected: lowest entity ID among active peers
+    const minId = Math.min(this.localEntityId, ...Array.from(this.peers.values(), (p) => p.entityId));
     return this.localEntityId <= minId;
-  }
-
-  /** Entity id of the current realm authority (this tab or a peer), or null when none is present. */
-  public leaderEntityId(): number | null {
-    if (this.isLeader) return this.localEntityId;
-    const peers = Array.from(this.peers.values());
-    const host = peers.find((p) => p.isHost);
-    if (host) return host.entityId;
-    const candidates = peers.filter((p) => p.canLead !== false).map((p) => p.entityId);
-    return candidates.length ? Math.min(...candidates) : null;
   }
 
   private randomEntityId(usedIds: Set<number>): number {
@@ -269,57 +193,49 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
     throw new Error('Could not allocate a unique player ID for this browser tab');
   }
 
-  private registerThisTab(preferredEntityId?: number): number {
-    const preferred =
-      Number.isInteger(preferredEntityId) && (preferredEntityId as number) >= 1000 && (preferredEntityId as number) <= 0xffff
-        ? (preferredEntityId as number)
-        : undefined;
-    const pick = (usedIds: Set<number>) =>
-      preferred !== undefined && !usedIds.has(preferred) ? preferred : this.randomEntityId(usedIds);
-    const storage = safeStorage();
-    if (!storage) return pick(new Set());
+  private registerThisTab(): number {
+    const fallbackId = this.randomEntityId(new Set());
+    if (typeof localStorage === 'undefined') return fallbackId;
     try {
       const now = Date.now();
-      const raw = storage.getItem(`${this.channelPrefix}_active_tabs_${this.roomId}`);
+      const raw = localStorage.getItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`);
       let tabs: Array<{ tabId: string; entityId: number; lastSeen: number }> = raw ? JSON.parse(raw) : [];
       tabs = tabs.filter((tab) => now - tab.lastSeen < 6000);
       const usedIds = new Set(tabs.map((tab) => tab.entityId));
-      const entityId = pick(usedIds);
+      const entityId = this.randomEntityId(usedIds);
       tabs.push({ tabId: this.tabId, entityId, lastSeen: now });
-      storage.setItem(`${this.channelPrefix}_active_tabs_${this.roomId}`, JSON.stringify(tabs));
+      localStorage.setItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`, JSON.stringify(tabs));
       return entityId;
     } catch (err) {
       console.warn('Could not register tab in local storage:', err);
-      return pick(new Set());
+      return fallbackId;
     }
   }
 
   private refreshTabRegistry() {
-    const storage = safeStorage();
-    if (!storage) return;
+    if (typeof localStorage === 'undefined') return;
     try {
       const now = Date.now();
-      const raw = storage.getItem(`${this.channelPrefix}_active_tabs_${this.roomId}`);
+      const raw = localStorage.getItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`);
       let tabs: Array<{ tabId: string; entityId: number; lastSeen: number }> = raw ? JSON.parse(raw) : [];
       tabs = tabs.filter((tab) => now - tab.lastSeen < 6000);
       const me = tabs.find((tab) => tab.tabId === this.tabId);
       if (me) me.lastSeen = now;
       else tabs.push({ tabId: this.tabId, entityId: this.localEntityId, lastSeen: now });
-      storage.setItem(`${this.channelPrefix}_active_tabs_${this.roomId}`, JSON.stringify(tabs));
+      localStorage.setItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`, JSON.stringify(tabs));
     } catch (err) {
       console.warn('Could not refresh tab registration:', err);
     }
   }
 
   private unregisterThisTab() {
-    const storage = safeStorage();
-    if (!storage) return;
+    if (typeof localStorage === 'undefined') return;
     try {
-      const raw = storage.getItem(`${this.channelPrefix}_active_tabs_${this.roomId}`);
+      const raw = localStorage.getItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`);
       if (!raw) return;
       const tabs: Array<{ tabId: string; entityId: number; lastSeen: number }> = JSON.parse(raw);
-      storage.setItem(
-        `${this.channelPrefix}_active_tabs_${this.roomId}`,
+      localStorage.setItem(
+        `${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`,
         JSON.stringify(tabs.filter((tab) => tab.tabId !== this.tabId))
       );
     } catch (err) {
@@ -346,12 +262,6 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
     this.setInternetStatus('connecting');
 
     const hostPeerId = `${this.roomId}-host`;
-
-    // Joining players never claim the host id: they only connect to an existing host.
-    if (this.role === 'join') {
-      this.initClientPeer(hostPeerId);
-      return;
-    }
 
     // Attempt 1: Try to register as Room Host
     try {
@@ -414,7 +324,6 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
       classType: this.localClass,
       isHost: this.isHost,
       voiceEnabled: enabled,
-      canLead: this.canLead,
     });
     this.broadcastEverywhere(heartbeat);
   }
@@ -440,7 +349,6 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
 
       clientPeer.on('error', (err: any) => {
         console.warn('[P2P] Client peer error:', err.type, err.message);
-        if (err.type === 'peer-unavailable' && this.role === 'join') this.onHostUnavailable?.();
         this.setInternetStatus('error');
         this.scheduleReconnect();
       });
@@ -494,7 +402,6 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
         classType: this.localClass,
         isHost: this.isHost,
         voiceEnabled: this.localVoiceEnabled,
-        canLead: this.canLead,
       });
       this.sendDirect(conn, hello);
 
@@ -638,7 +545,6 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
       classType: this.localClass,
       isHost: this.isHost,
       voiceEnabled: this.localVoiceEnabled,
-      canLead: this.canLead,
     });
     this.broadcast(hello);
     this.broadcastP2P(hello);
@@ -674,9 +580,9 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
     this.broadcastEverywhere(message);
   }
 
-  public broadcastCommand(cmd: C, requestId: string) {
+  public broadcastCommand(cmd: ClientCommand, requestId: string) {
     try {
-      const binary = this.codec.encodeCommand(cmd);
+      const binary = encodeCommand(cmd);
       const message = this.createMessage<MultiTabMessage>({
         type: 'binary_command',
         tabId: this.tabId,
@@ -704,9 +610,9 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
     this.broadcastEverywhere(message);
   }
 
-  public broadcastEvent(evt: E) {
+  public broadcastEvent(evt: ServerEvent) {
     try {
-      const binary = this.codec.encodeEvent(evt);
+      const binary = encodeEvent(evt);
       const message = this.createMessage<MultiTabMessage>({
         type: 'binary_event',
         tabId: this.tabId,
@@ -725,18 +631,16 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
   public sendSyncSnapshot(
     targetTabId: string,
     entities: Entity[],
-    events: E[],
-    resourceNodes?: Array<{ id: string; lastHarvestTimestamp: number; nextRespawnTimestamp: number }>,
-    state?: unknown
+    events: ServerEvent[],
+    resourceNodes?: Array<{ id: string; lastHarvestTimestamp: number; nextRespawnTimestamp: number }>
   ) {
     const message = this.createMessage<MultiTabMessage>({
       type: 'sync_snapshot',
       tabId: this.tabId,
       targetTabId,
       entities,
-      events: events.map((evt) => this.codec.encodeEvent(evt)),
+      events: events.map(encodeEvent),
       resourceNodes,
-      ...(state !== undefined ? { state } : {}),
     });
     this.broadcastEverywhere(message);
   }
@@ -812,7 +716,6 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
             classType: this.localClass,
             isHost: this.isHost,
             voiceEnabled: this.localVoiceEnabled,
-            canLead: this.canLead,
           });
           if (transport === 'local') this.broadcast(reply);
           else this.broadcastP2P(reply);
@@ -834,7 +737,7 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
         const peer = this.upsertPeer(msg, transport);
         try {
           const rawBytes = msg.binary instanceof Uint8Array ? msg.binary : Uint8Array.from(msg.binary as number[]);
-          const decoded = this.codec.decodeCommand(rawBytes);
+          const decoded = decodeCommand(rawBytes);
           this.onRemoteCommand?.(decoded, peer, msg.requestId);
         } catch (err) {
           console.error('Failed to decode binary command:', err);
@@ -852,7 +755,7 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
         const peer = this.upsertPeer(msg, transport);
         try {
           const rawBytes = msg.binary instanceof Uint8Array ? msg.binary : Uint8Array.from(msg.binary as number[]);
-          const decoded = this.codec.decodeEvent(rawBytes);
+          const decoded = decodeEvent(rawBytes);
           this.onRemoteEvent?.(decoded, peer);
         } catch (err) {
           console.error('Failed to decode binary event:', err);
@@ -872,9 +775,9 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
         if (msg.targetTabId === this.tabId) {
           try {
             const decodedEvents = msg.events.map((e) =>
-              this.codec.decodeEvent(e instanceof Uint8Array ? e : Uint8Array.from(e as number[]))
+              decodeEvent(e instanceof Uint8Array ? e : Uint8Array.from(e as number[]))
             );
-            this.onSyncSnapshot?.(msg.entities, decodedEvents, msg.resourceNodes, msg.state);
+            this.onSyncSnapshot?.(msg.entities, decodedEvents, msg.resourceNodes);
           } catch (err) {
             console.error('Failed to apply realm synchronization snapshot:', err);
           }
@@ -923,7 +826,7 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
   }
 
   private upsertPeer(
-    peerInfo: Pick<MultiTabPeer, 'tabId' | 'entityId' | 'name' | 'classType'> & { peerId?: string; isHost?: boolean; voiceEnabled?: boolean; canLead?: boolean },
+    peerInfo: Pick<MultiTabPeer, 'tabId' | 'entityId' | 'name' | 'classType'> & { peerId?: string; isHost?: boolean; voiceEnabled?: boolean },
     _transport: 'local' | 'internet'
   ): MultiTabPeer {
     const existing = this.peers.get(peerInfo.tabId);
@@ -934,7 +837,6 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
       existing.peerId = peerInfo.peerId || existing.peerId;
       existing.isHost = peerInfo.isHost ?? existing.isHost;
       if ('voiceEnabled' in peerInfo) existing.voiceEnabled = !!peerInfo.voiceEnabled;
-      if ('canLead' in peerInfo && peerInfo.canLead !== undefined) existing.canLead = peerInfo.canLead !== false;
       existing.lastSeen = Date.now();
       return existing;
     }
@@ -947,7 +849,6 @@ export class MultiTabNetwork<C = ClientCommand, E = ServerEvent> {
       classType: peerInfo.classType,
       isHost: peerInfo.isHost,
       voiceEnabled: 'voiceEnabled' in peerInfo ? !!peerInfo.voiceEnabled : undefined,
-      canLead: peerInfo.canLead !== false,
       lastSeen: Date.now(),
     };
     this.peers.set(peer.tabId, peer);

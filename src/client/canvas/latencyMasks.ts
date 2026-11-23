@@ -101,7 +101,7 @@ export interface HoverLootFx {
 }
 
 export interface OptimisticAction {
-  type: 'move' | 'cast_spell' | 'gather';
+  type: 'move' | 'cast_spell' | 'gather' | 'till' | 'water' | 'plant' | 'harvest';
   entityId: number;
   x: number;
   y: number;

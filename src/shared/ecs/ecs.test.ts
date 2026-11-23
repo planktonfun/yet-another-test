@@ -11,6 +11,48 @@ import { projectMana, projectRemainingCooldown, canCastSpell, projectCraftingPro
 import { SPELLS } from '../domain/spells.ts';
 import { encodeCommand, decodeCommand, encodeEvent, decodeEvent } from '../protocol/protobufCodec.ts';
 
+/**
+ * The farm realm starts with only the farmer template, so the engine's spell and combat
+ * systems are exercised with the sandbox's original fixtures: a spellcaster (id 1), Knight
+ * Roland (id 2), the training dummy (id 10) and the goblin scout (id 11).
+ */
+async function combatServer() {
+  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
+  const server = new StatelessServerEngine();
+  const caster = server.initialEntities[0];
+  caster.mask |= COMPONENT_MASK.HEALTH | COMPONENT_MASK.SPELLBOOK;
+  caster.health = { current: 100, max: 100 };
+  caster.spellbook = {
+    knownSpells: ['fireball', 'frostnova', 'blink', 'restoration', 'meteor'],
+    lastCastTimestamps: {},
+    activeCast: null,
+  };
+  caster.position = { x: 15, y: 12, targetX: 15, targetY: 12, speed: 4.2, moving: false, dir: 'down' };
+  server.registerEntity({
+    id: 2,
+    mask: COMPONENT_MASK.POSITION | COMPONENT_MASK.HEALTH | COMPONENT_MASK.APPEARANCE | COMPONENT_MASK.INVENTORY,
+    position: { x: 17, y: 12, targetX: 17, targetY: 12, speed: 3.5, moving: false, dir: 'left' },
+    health: { current: 100, max: 100 },
+    appearance: { name: 'Knight Roland', classType: 'knight', skinTone: 2, hairStyle: 0, hairColor: 1, outfitColor: 1 },
+    inventory: { maxSlots: 16, slots: [] },
+  });
+  server.registerEntity({
+    id: 10,
+    mask: COMPONENT_MASK.POSITION | COMPONENT_MASK.HEALTH | COMPONENT_MASK.COMBAT,
+    position: { x: 19, y: 10, targetX: 19, targetY: 10, speed: 0, moving: false, dir: 'down' },
+    health: { current: 300, max: 300 },
+    combat: { isEnemy: true, enemyType: 'dummy', lastAttackTimestamp: 0, spawnX: 19, spawnY: 10 },
+  });
+  server.registerEntity({
+    id: 11,
+    mask: COMPONENT_MASK.POSITION | COMPONENT_MASK.HEALTH | COMPONENT_MASK.COMBAT,
+    position: { x: 23, y: 8, targetX: 23, targetY: 8, speed: 2.2, moving: false, dir: 'down' },
+    health: { current: 80, max: 80 },
+    combat: { isEnemy: true, enemyType: 'goblin', lastAttackTimestamp: 0, spawnX: 23, spawnY: 8 },
+  });
+  return server;
+}
+
 test('ECS Binary Serialization: Round-trips multiple entities with exact precision', () => {
   const entities: Entity[] = [
     {
@@ -233,8 +275,7 @@ test('Pure Timestamp Projector: Dead entities stop and ignore later movement eve
 });
 
 test('Server combat: Attack events precede spell casts and the global cooldown rejects rapid recasts', async () => {
-  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
-  const server = new StatelessServerEngine();
+  const server = await combatServer();
   const result = server.processCommand({
     type: 'cast_spell',
     entityId: 1,
@@ -259,32 +300,18 @@ test('Server combat: Attack events precede spell casts and the global cooldown r
   assert.match(blocked.reason || '', /global cooldown/i);
 });
 
-test('Server combat: Lethal attacks emit death and health elixirs emit respawn events', async () => {
-  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
-  const server = new StatelessServerEngine();
+test('Server combat: Lethal attacks emit death events', async () => {
+  const server = await combatServer();
   const dummy = server.initialEntities.find((entity) => entity.id === 10);
   assert.ok(dummy?.health);
   dummy.health.current = 100;
 
   server.applySpellImpact(1, 'meteor', 19, 10, Date.now());
   assert.ok(server.eventStore.getAllEvents().some((event) => event.type === 'entity_died' && event.entityId === 10));
-
-  const player = server.initialEntities.find((entity) => entity.id === 1);
-  assert.ok(player?.health);
-  player.health.current = 0;
-  const used = server.processCommand({
-    type: 'use_item',
-    entityId: 1,
-    itemId: 'health_elixir',
-    clientTimestamp: Date.now(),
-  });
-  assert.equal(used.success, true);
-  assert.ok(server.eventStore.getAllEvents().some((event) => event.type === 'entity_respawned' && event.entityId === 1));
 });
 
 test('Server combat: Goblins auto-attack nearby players and dead enemies respawn at spawn', async () => {
-  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
-  const server = new StatelessServerEngine();
+  const server = await combatServer();
   const player = server.initialEntities.find((entity) => entity.id === 1);
   const goblin = server.initialEntities.find((entity) => entity.id === 11);
   assert.ok(player?.position && player.health);
@@ -320,8 +347,7 @@ test('Server combat: Goblins auto-attack nearby players and dead enemies respawn
 });
 
 test('Server combat: Players automatically attack nearby enemies', async () => {
-  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
-  const server = new StatelessServerEngine();
+  const server = await combatServer();
   const player = server.initialEntities.find((entity) => entity.id === 1);
   const dummy = server.initialEntities.find((entity) => entity.id === 10);
   const goblin = server.initialEntities.find((entity) => entity.id === 11);
@@ -345,8 +371,7 @@ test('Server combat: Players automatically attack nearby enemies', async () => {
 });
 
 test('Server combat: Completed cast-time spells resolve and deal damage', async () => {
-  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
-  const server = new StatelessServerEngine();
+  const server = await combatServer();
   const result = server.processCommand({
     type: 'cast_spell',
     entityId: 1,
@@ -367,8 +392,7 @@ test('Server combat: Completed cast-time spells resolve and deal damage', async 
 });
 
 test('Server combat: Fireball applies three delayed burning damage ticks', async () => {
-  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
-  const server = new StatelessServerEngine();
+  const server = await combatServer();
   const result = server.processCommand({
     type: 'cast_spell',
     entityId: 1,
@@ -394,8 +418,7 @@ test('Server combat: Fireball applies three delayed burning damage ticks', async
 });
 
 test('Server combat: Defeated players automatically respawn at their starting position', async () => {
-  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
-  const server = new StatelessServerEngine();
+  const server = await combatServer();
   const player = server.initialEntities.find((entity) => entity.id === 1);
   assert.ok(player?.position);
   const now = Date.now();
@@ -447,7 +470,7 @@ test('Pure Timestamp Projector: Crafting output is added only to the crafter inv
       mask: COMPONENT_MASK.INVENTORY | COMPONENT_MASK.CRAFTING,
       inventory: {
         maxSlots: 16,
-        slots: [{ itemId: 'iron_ore', quantity: 2 }],
+        slots: [{ itemId: 'fiber', quantity: 3 }],
       },
       crafting: { activeJob: null },
     },
@@ -456,7 +479,7 @@ test('Pure Timestamp Projector: Crafting output is added only to the crafter inv
       mask: COMPONENT_MASK.INVENTORY | COMPONENT_MASK.CRAFTING,
       inventory: {
         maxSlots: 16,
-        slots: [{ itemId: 'iron_ore', quantity: 2 }],
+        slots: [{ itemId: 'fiber', quantity: 3 }],
       },
       crafting: { activeJob: null },
     },
@@ -467,21 +490,21 @@ test('Pure Timestamp Projector: Crafting output is added only to the crafter inv
       eventId: 1,
       type: 'craft_committed',
       entityId: 1000,
-      recipeId: 'iron_ingot',
+      recipeId: 'twine',
       batchSize: 1,
       durationPerUnitMs: 1500,
       startedAt: 1000,
-      itemId: 'iron_ingot',
+      itemId: 'twine',
       quantity: 1,
       timestamp: 1000,
     }],
     2500,
   );
 
-  assert.equal(state.entities.get(1000)?.inventory?.slots.find((slot) => slot.itemId === 'iron_ingot')?.quantity, 1);
-  assert.equal(state.entities.get(1001)?.inventory?.slots.some((slot) => slot.itemId === 'iron_ingot'), false);
-  assert.equal(state.entities.get(1000)?.inventory?.slots.some((slot) => slot.itemId === 'iron_ore'), false);
-  assert.equal(state.entities.get(1001)?.inventory?.slots.find((slot) => slot.itemId === 'iron_ore')?.quantity, 2);
+  assert.equal(state.entities.get(1000)?.inventory?.slots.find((slot) => slot.itemId === 'twine')?.quantity, 1);
+  assert.equal(state.entities.get(1001)?.inventory?.slots.some((slot) => slot.itemId === 'twine'), false);
+  assert.equal(state.entities.get(1000)?.inventory?.slots.some((slot) => slot.itemId === 'fiber'), false);
+  assert.equal(state.entities.get(1001)?.inventory?.slots.find((slot) => slot.itemId === 'fiber')?.quantity, 3);
 });
 
 test('MovementSystem: Entity moves smoothly along path without teleporting', async () => {
@@ -690,7 +713,7 @@ test('Client SpellValidation: Rejects spell casts during global, individual, and
   const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
   const { validateSpellCommand, computeProjectedSpellState } = await import('../../client/netcode/spellValidation.ts');
 
-  const server = new StatelessServerEngine();
+  const server = await combatServer();
   const player = server.initialEntities[0];
   const t0 = 1_000_000;
   player.mana!.lastRegenTimestamp = t0;

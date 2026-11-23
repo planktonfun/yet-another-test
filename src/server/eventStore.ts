@@ -5,29 +5,22 @@
 
 import { type ServerEvent } from '../shared/protocol/schema.ts';
 
-/** The fields every stored event carries. */
-export interface StoredEvent {
-  eventId: number;
-  timestamp: number;
-}
-
 /**
  * Immutable Append-Only Event Store
  * All state mutations in the game are permanently committed as timestamped events.
- * Generic over the event type so other games can reuse it (defaults to the template's ServerEvent).
  */
-export class EventStore<E extends StoredEvent = ServerEvent> {
-  private events: E[] = [];
+export class EventStore {
+  private events: ServerEvent[] = [];
   private eventIds = new Set<number>();
   private nextEventId = 1;
-  private listeners: ((event: E) => void)[] = [];
+  private listeners: ((event: ServerEvent) => void)[] = [];
 
-  public append(partialEvent: Omit<E, 'eventId' | 'timestamp'> & { timestamp?: number }): E {
-    const event = {
+  public append(partialEvent: Omit<ServerEvent, 'eventId' | 'timestamp'> & { timestamp?: number }): ServerEvent {
+    const event: ServerEvent = {
       ...partialEvent,
       eventId: this.nextEventId++,
       timestamp: partialEvent.timestamp ?? Date.now(),
-    } as unknown as E;
+    };
 
     this.events.push(event);
     this.eventIds.add(event.eventId);
@@ -43,15 +36,15 @@ export class EventStore<E extends StoredEvent = ServerEvent> {
     return event;
   }
 
-  public getAllEvents(): E[] {
+  public getAllEvents(): ServerEvent[] {
     return [...this.events];
   }
 
-  public getEventsSince(lastEventId: number): E[] {
+  public getEventsSince(lastEventId: number): ServerEvent[] {
     return this.events.filter((e) => e.eventId > lastEventId);
   }
 
-  public import(event: E): boolean {
+  public import(event: ServerEvent): boolean {
     if (this.eventIds.has(event.eventId)) return false;
     this.events.push(event);
     this.eventIds.add(event.eventId);
@@ -60,8 +53,8 @@ export class EventStore<E extends StoredEvent = ServerEvent> {
     return true;
   }
 
-  public importMany(events: E[]): E[] {
-    const imported: E[] = [];
+  public importMany(events: ServerEvent[]): ServerEvent[] {
+    const imported: ServerEvent[] = [];
     for (const event of events) {
       if (this.eventIds.has(event.eventId)) continue;
       this.eventIds.add(event.eventId);
@@ -75,20 +68,7 @@ export class EventStore<E extends StoredEvent = ServerEvent> {
     return imported;
   }
 
-  /** Continue numbering after `lastEventId` (e.g. after restoring a state snapshot). */
-  public resumeAfter(lastEventId: number): void {
-    this.nextEventId = Math.max(this.nextEventId, lastEventId + 1);
-  }
-
-  /** Forget events up to and including `eventId` once a snapshot covers them (bounded memory). */
-  public dropThrough(eventId: number): void {
-    const kept = this.events.filter((e) => e.eventId > eventId);
-    if (kept.length === this.events.length) return;
-    this.events = kept;
-    this.eventIds = new Set(kept.map((e) => e.eventId));
-  }
-
-  public subscribe(listener: (event: E) => void): () => void {
+  public subscribe(listener: (event: ServerEvent) => void): () => void {
     this.listeners.push(listener);
     return () => {
       this.listeners = this.listeners.filter((l) => l !== listener);

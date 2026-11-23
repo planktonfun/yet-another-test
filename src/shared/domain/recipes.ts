@@ -1,6 +1,8 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Kitchen and workbench recipes, crafted at the farm's workbench.
  */
 
 export interface CraftingIngredient {
@@ -15,69 +17,79 @@ export interface CraftingRecipe {
   outputQuantity: number;
   durationPerUnitMs: number;
   ingredients: CraftingIngredient[];
-  requiredWorkstation: 'forge' | 'alchemy' | 'workbench';
+  requiredWorkstation: 'workbench';
   description: string;
 }
 
 export const RECIPES: Record<string, CraftingRecipe> = {
-  iron_ingot: {
-    id: 'iron_ingot',
-    name: 'Smelt Iron Ingot',
-    outputItemId: 'iron_ingot',
+  twine: {
+    id: 'twine',
+    name: 'Twist Twine',
+    outputItemId: 'twine',
     outputQuantity: 1,
-    durationPerUnitMs: 1500,
-    ingredients: [{ itemId: 'iron_ore', quantity: 2 }],
-    requiredWorkstation: 'forge',
-    description: 'Smelt 2 raw iron ores into 1 pure iron ingot at the grand forge.',
+    durationPerUnitMs: 1200,
+    ingredients: [{ itemId: 'fiber', quantity: 3 }],
+    requiredWorkstation: 'workbench',
+    description: 'Twist 3 fiber into a length of twine.',
   },
-  steel_sword: {
-    id: 'steel_sword',
-    name: 'Forge Runed Broadsword',
-    outputItemId: 'steel_sword',
+  garden_salad: {
+    id: 'garden_salad',
+    name: 'Toss Garden Salad',
+    outputItemId: 'garden_salad',
+    outputQuantity: 1,
+    durationPerUnitMs: 2000,
+    ingredients: [
+      { itemId: 'turnip', quantity: 1 },
+      { itemId: 'carrot', quantity: 1 },
+    ],
+    requiredWorkstation: 'workbench',
+    description: 'A turnip and a carrot, chopped together.',
+  },
+  strawberry_jam: {
+    id: 'strawberry_jam',
+    name: 'Cook Strawberry Jam',
+    outputItemId: 'strawberry_jam',
+    outputQuantity: 1,
+    durationPerUnitMs: 3000,
+    ingredients: [{ itemId: 'strawberry', quantity: 3 }],
+    requiredWorkstation: 'workbench',
+    description: 'Three strawberries, slowly cooked down.',
+  },
+  corn_chowder: {
+    id: 'corn_chowder',
+    name: 'Simmer Corn Chowder',
+    outputItemId: 'corn_chowder',
     outputQuantity: 1,
     durationPerUnitMs: 3000,
     ingredients: [
-      { itemId: 'iron_ingot', quantity: 3 },
-      { itemId: 'oak_wood', quantity: 1 },
+      { itemId: 'corn', quantity: 2 },
+      { itemId: 'tomato', quantity: 1 },
     ],
-    requiredWorkstation: 'forge',
-    description: 'Forge a sturdy combat broadsword from 3 iron ingots and seasoned oak.',
+    requiredWorkstation: 'workbench',
+    description: 'Two ears of corn and a tomato.',
   },
-  health_elixir: {
-    id: 'health_elixir',
-    name: 'Brew Health Elixir',
-    outputItemId: 'health_elixir',
+  pumpkin_pie: {
+    id: 'pumpkin_pie',
+    name: 'Bake Pumpkin Pie',
+    outputItemId: 'pumpkin_pie',
     outputQuantity: 1,
-    durationPerUnitMs: 1200,
+    durationPerUnitMs: 4000,
+    ingredients: [{ itemId: 'pumpkin', quantity: 1 }, { itemId: 'wood', quantity: 2 }],
+    requiredWorkstation: 'workbench',
+    description: 'A pumpkin baked over a wood fire.',
+  },
+  winter_stew: {
+    id: 'winter_stew',
+    name: 'Stew Winter Greens',
+    outputItemId: 'winter_stew',
+    outputQuantity: 1,
+    durationPerUnitMs: 3000,
     ingredients: [
-      { itemId: 'oak_wood', quantity: 1 },
-      { itemId: 'moonstone', quantity: 1 },
+      { itemId: 'kale', quantity: 1 },
+      { itemId: 'leek', quantity: 1 },
     ],
-    requiredWorkstation: 'alchemy',
-    description: 'Distill ancient oak sap and moonstone into restorative health draught.',
-  },
-  mana_potion: {
-    id: 'mana_potion',
-    name: 'Synthesize Mana Draught',
-    outputItemId: 'mana_potion',
-    outputQuantity: 1,
-    durationPerUnitMs: 1200,
-    ingredients: [{ itemId: 'moonstone', quantity: 2 }],
-    requiredWorkstation: 'alchemy',
-    description: 'Condense dual moonstone crystals into concentrated celestial mana.',
-  },
-  aether_blade: {
-    id: 'aether_blade',
-    name: 'Infuse Aetherial Greatsword',
-    outputItemId: 'aether_blade',
-    outputQuantity: 1,
-    durationPerUnitMs: 5000,
-    ingredients: [
-      { itemId: 'steel_sword', quantity: 1 },
-      { itemId: 'moonstone', quantity: 3 },
-    ],
-    requiredWorkstation: 'forge',
-    description: 'Infuse a steel broadsword with three moonstone shards to forge the legendary Aetherial Blade.',
+    requiredWorkstation: 'workbench',
+    description: 'Kale and leek for a cold night.',
   },
 };
 

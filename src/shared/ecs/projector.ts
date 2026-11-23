@@ -7,6 +7,17 @@ import { COMPONENT_MASK, type Direction, type Entity } from './types.ts';
 import { type ServerEvent } from '../protocol/schema.ts';
 import { GLOBAL_SPELL_COOLDOWN_MS, SPELLS } from '../domain/spells.ts';
 import { RECIPES } from '../domain/recipes.ts';
+import { ITEMS } from '../domain/items.ts';
+import { CROPS } from '../domain/crops.ts';
+import {
+  FARM_ACTIONS,
+  dayIndex,
+  emptyPlot,
+  nextDawn,
+  plotKey,
+  type FarmActionKind,
+  type PlotState,
+} from '../domain/farming.ts';
 
 function addInventoryItem(ent: Entity, itemId: string, quantity: number) {
   if (!ent.inventory || quantity <= 0) return;
@@ -18,9 +29,34 @@ function addInventoryItem(ent: Entity, itemId: string, quantity: number) {
   }
 }
 
+function removeInventoryItem(ent: Entity, itemId: string, quantity: number) {
+  if (!ent.inventory || quantity <= 0) return;
+  const slot = ent.inventory.slots.find((item) => item.itemId === itemId);
+  if (!slot) return;
+  slot.quantity -= quantity;
+  ent.inventory.slots = ent.inventory.slots.filter((item) => item.quantity > 0);
+}
+
+/** Spend energy (mana) at `at`, projecting regeneration up to that moment first. */
+function spendMana(ent: Entity, amount: number, at: number) {
+  if (!ent.mana || amount <= 0) return;
+  const current = projectMana(ent.mana, at);
+  ent.mana.current = Math.max(0, current - amount);
+  ent.mana.lastRegenTimestamp = at;
+}
+
+const FARM_EVENT_KINDS: Record<string, FarmActionKind> = {
+  till_committed: 'till',
+  water_committed: 'water',
+  plant_committed: 'plant',
+  harvest_committed: 'harvest',
+};
+
 export interface ProjectedState {
   entities: Map<number, Entity>;
   resourceNodes: Map<string, { lastHarvestTimestamp: number; nextRespawnTimestamp: number }>;
+  /** Farmland, keyed by plotKey(x, y): tilled soil, watering, crops. */
+  plots: Map<number, PlotState>;
   lastEventId: number;
 }
 
@@ -121,6 +157,7 @@ export function projectState(
   }
 
   const resourceNodes = new Map<string, { lastHarvestTimestamp: number; nextRespawnTimestamp: number }>();
+  const plots = new Map<number, PlotState>();
   let lastEventId = 0;
 
   for (const evt of events) {
@@ -296,7 +333,7 @@ export function projectState(
           if (ent) {
             ent.activeGather = {
               nodeId: evt.nodeId || '',
-              nodeType: (evt.itemId === 'iron_ore' ? 'iron_ore' : evt.itemId === 'oak_wood' ? 'oak_wood' : 'moonstone') as any,
+              nodeType: (evt.nodeId || 'tree').split('_')[0] as NonNullable<Entity['activeGather']>['nodeType'],
               targetX: evt.targetX ?? 0,
               targetY: evt.targetY ?? 0,
               startedAt,
@@ -365,11 +402,83 @@ export function projectState(
         if (!slot || slot.quantity < 1) break;
         slot.quantity--;
         ent.inventory.slots = ent.inventory.slots.filter((item) => item.quantity > 0);
-        if (evt.itemId === 'health_elixir' && ent.health) {
-          ent.health.current = Math.min(ent.health.max, ent.health.current + 50);
-        } else if (evt.itemId === 'mana_potion' && ent.mana) {
-          ent.mana.current = Math.min(ent.mana.max, ent.mana.current + 50);
+        const effect = ITEMS[evt.itemId]?.effect;
+        if (effect?.energy && ent.mana) {
+          const at = evt.startedAt || evt.timestamp;
+          ent.mana.current = Math.min(ent.mana.max, projectMana(ent.mana, at) + effect.energy);
+          ent.mana.lastRegenTimestamp = at;
         }
+        break;
+      }
+      case 'till_committed':
+      case 'water_committed':
+      case 'plant_committed':
+      case 'harvest_committed': {
+        const kind = FARM_EVENT_KINDS[evt.type];
+        const startedAt = evt.startedAt || evt.timestamp;
+        const durationMs = evt.durationMs || FARM_ACTIONS[kind].durationMs;
+        const impactAt = startedAt + Math.min(durationMs, FARM_ACTIONS[kind].impactMs);
+        const x = Math.round(evt.targetX ?? 0);
+        const y = Math.round(evt.targetY ?? 0);
+        const key = plotKey(x, y);
+        let plot = plots.get(key);
+        if (!plot) {
+          plot = emptyPlot(x, y);
+          plots.set(key, plot);
+        }
+        plot.busyUntil = Math.max(plot.busyUntil, startedAt + durationMs);
+        if (ent) {
+          spendMana(ent, evt.manaCost || 0, startedAt);
+          if (kind === 'plant' && evt.itemId) removeInventoryItem(ent, evt.itemId, 1);
+          if (ent.position) {
+            const dx = x - ent.position.x;
+            const dy = y - ent.position.y;
+            if (Math.abs(dx) > Math.abs(dy)) ent.position.dir = dx > 0 ? 'right' : 'left';
+            else if (Math.abs(dy) > 0.01) ent.position.dir = dy > 0 ? 'down' : 'up';
+          }
+          // the swing is visible to everyone while it lasts (Animate Later)
+          ent.activeAction = now < startedAt + durationMs
+            ? { kind, targetX: x, targetY: y, startedAt, durationMs, itemId: evt.itemId || undefined }
+            : null;
+        }
+        if (now < impactAt) break;
+        const day = dayIndex(impactAt);
+        if (kind === 'till') {
+          plot.tilled = true;
+        } else if (kind === 'water') {
+          if (!plot.wateredDays.includes(day)) plot.wateredDays.push(day);
+          if (plot.wateredDays.length > 40) plot.wateredDays = plot.wateredDays.slice(-40);
+        } else if (kind === 'plant') {
+          const cropId = ITEMS[evt.itemId || '']?.cropId;
+          if (cropId) {
+            plot.tilled = true;
+            plot.crop = { cropId, startDay: day, baseAge: 0 };
+            plot.wateredDays = plot.wateredDays.filter((d) => d >= day);
+          }
+        } else if (kind === 'harvest' && plot.crop) {
+          const def = CROPS[plot.crop.cropId];
+          if (ent && evt.itemId) addInventoryItem(ent, evt.itemId, evt.quantity || 1);
+          if (def && def.regrow > 0) {
+            plot.crop = { cropId: plot.crop.cropId, startDay: day, baseAge: def.days - def.regrow };
+            plot.wateredDays = plot.wateredDays.filter((d) => d >= day);
+          } else {
+            plot.crop = null;
+          }
+        }
+        break;
+      }
+      case 'ship_committed': {
+        if (!ent || !evt.itemId) break;
+        const startedAt = evt.startedAt || evt.timestamp;
+        removeInventoryItem(ent, evt.itemId, evt.quantity || 0);
+        // the shipping bin pays out at the next dawn
+        if (now >= nextDawn(startedAt) && evt.value) addInventoryItem(ent, 'gold', evt.value);
+        break;
+      }
+      case 'buy_committed': {
+        if (!ent || !evt.itemId) break;
+        removeInventoryItem(ent, 'gold', evt.value || 0);
+        addInventoryItem(ent, evt.itemId, evt.quantity || 1);
         break;
       }
     }
@@ -395,7 +504,10 @@ export function projectState(
     if (ent.activeGather && now >= ent.activeGather.startedAt + ent.activeGather.durationMs) {
       ent.activeGather = null;
     }
+    if (ent.activeAction && now >= ent.activeAction.startedAt + ent.activeAction.durationMs) {
+      ent.activeAction = null;
+    }
   }
 
-  return { entities, resourceNodes, lastEventId };
+  return { entities, resourceNodes, plots, lastEventId };
 }

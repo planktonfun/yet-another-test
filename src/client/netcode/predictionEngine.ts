@@ -13,6 +13,14 @@ import { isTileWalkable, RESOURCE_GATHER_RANGE } from '../../shared/domain/map.t
 import { type OptimisticAction } from '../canvas/latencyMasks.ts';
 import { computeProjectedSpellState, validateSpellCommand } from './spellValidation.ts';
 import { GAME_CONFIG } from '../../config/game.config.ts';
+import { FARM_ACTIONS, type FarmActionKind } from '../../shared/domain/farming.ts';
+
+const FARM_EVENT_KIND: Record<string, FarmActionKind | undefined> = {
+  till_committed: 'till',
+  water_committed: 'water',
+  plant_committed: 'plant',
+  harvest_committed: 'harvest',
+};
 
 export interface NetworkPacketRecord {
   id: number;
@@ -349,6 +357,31 @@ export class PredictionEngine {
       this.serverGhostPosition.castSpellId = cmd.spellId;
       this.serverGhostPosition.castTargetX = cmd.targetX;
       this.serverGhostPosition.castTargetY = cmd.targetY;
+    } else if (cmd.type === 'till' || cmd.type === 'water' || cmd.type === 'plant' || cmd.type === 'harvest') {
+      if (!ent.position || cmd.targetX === undefined || cmd.targetY === undefined) return;
+      const dx = cmd.targetX - ent.position.x;
+      const dy = cmd.targetY - ent.position.y;
+      if (Math.abs(dx) > Math.abs(dy)) ent.position.dir = dx > 0 ? 'right' : 'left';
+      else if (Math.abs(dy) > 0.01) ent.position.dir = dy > 0 ? 'down' : 'up';
+      ent.activeAction = {
+        kind: cmd.type,
+        targetX: cmd.targetX,
+        targetY: cmd.targetY,
+        startedAt: Date.now(),
+        durationMs: FARM_ACTIONS[cmd.type].durationMs,
+        itemId: cmd.itemId,
+      };
+      if (emitFx) {
+        this.onOptimisticAction?.({
+          type: cmd.type,
+          entityId: cmd.entityId,
+          x: ent.position.x,
+          y: ent.position.y,
+          targetX: cmd.targetX,
+          targetY: cmd.targetY,
+          dir: ent.position.dir,
+        });
+      }
     } else if (cmd.type === 'gather') {
       const node = this.server.mapData.resourceNodes.find((n) => n.id === cmd.nodeId);
       if (node && ent.position) {
@@ -449,6 +482,12 @@ export class PredictionEngine {
       craft_committed: 'craft',
       trade_committed: 'trade',
       item_used: 'use_item',
+      till_committed: 'till',
+      water_committed: 'water',
+      plant_committed: 'plant',
+      harvest_committed: 'harvest',
+      ship_committed: 'ship',
+      buy_committed: 'buy',
     };
     const expectedCmdType = eventToCommandType[event.type];
     if (expectedCmdType && event.entityId === this.localPlayerId && this.pendingCommands.length > 0) {
@@ -530,6 +569,27 @@ export class PredictionEngine {
           durationMs: event.durationMs || 1200,
           yieldItemId: event.itemId || node.yieldItemId,
           yieldQuantity: event.quantity || node.yieldQuantity,
+        };
+      }
+    }
+
+    const farmKind = FARM_EVENT_KIND[event.type];
+    if (farmKind && entity?.position && event.targetX !== undefined && event.targetY !== undefined) {
+      const dx = event.targetX - entity.position.x;
+      const dy = event.targetY - entity.position.y;
+      if (Math.abs(dx) > Math.abs(dy)) entity.position.dir = dx > 0 ? 'right' : 'left';
+      else if (Math.abs(dy) > 0.01) entity.position.dir = dy > 0 ? 'down' : 'up';
+      const startedAt = event.startedAt || event.timestamp;
+      const durationMs = event.durationMs || FARM_ACTIONS[farmKind].durationMs;
+      // the local farmer's swing already started optimistically
+      if (event.entityId !== this.localPlayerId || !entity.activeAction) {
+        entity.activeAction = {
+          kind: farmKind,
+          targetX: event.targetX,
+          targetY: event.targetY,
+          startedAt,
+          durationMs,
+          itemId: event.itemId || undefined,
         };
       }
     }
@@ -627,6 +687,9 @@ export class PredictionEngine {
       // Clean up completed gathering animations
       if (ent.activeGather && now >= ent.activeGather.startedAt + ent.activeGather.durationMs) {
         ent.activeGather = null;
+      }
+      if (ent.activeAction && now >= ent.activeAction.startedAt + ent.activeAction.durationMs) {
+        ent.activeAction = null;
       }
     }
 

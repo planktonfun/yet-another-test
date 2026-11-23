@@ -97,13 +97,23 @@ export interface CombatComponent {
 
 export interface ActiveGather {
   nodeId: string;
-  nodeType: 'iron_ore' | 'oak_wood' | 'moonstone';
+  nodeType: 'tree' | 'pine' | 'rock' | 'boulder' | 'branch' | 'weed';
   targetX: number;
   targetY: number;
   startedAt: number;
   durationMs: number;
   yieldItemId: string;
   yieldQuantity: number;
+}
+
+/** A farming swing in progress (till / water / plant / harvest), projected from its committed event. */
+export interface ActiveAction {
+  kind: 'till' | 'water' | 'plant' | 'harvest';
+  targetX: number;
+  targetY: number;
+  startedAt: number;
+  durationMs: number;
+  itemId?: string;
 }
 
 export interface Entity {
@@ -118,4 +128,5 @@ export interface Entity {
   appearance?: AppearanceComponent;
   combat?: CombatComponent;
   activeGather?: ActiveGather | null;
+  activeAction?: ActiveAction | null;
 }

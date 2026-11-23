@@ -1,16 +1,16 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "micro-mmorpg-template",
+  "name": "sunpatch-acres",
   "version": "1.0.0",
   "description": "Plug-and-play retro pixel MMORPG template: commit-first event sourcing, optimistic prediction, Protobuf netcode, ECS binary sync.",
   "game": {
-    "name": "Aetheria",
-    "title": "Aetheria: Micro MMORPG Sandbox",
-    "tagline": "Micro MMORPG Sandbox",
-    "realmName": "AETHERIA PRIME"
+    "name": "Sunpatch Acres",
+    "title": "Sunpatch Acres: Co-op Farming Realm",
+    "tagline": "Cozy co-op farming realm",
+    "realmName": "SUNPATCH ACRES"
   },
   "theme": {
-    "accent": "#22d3ee",
+    "accent": "#6dbb4a",
     "accentSecondary": "#3b82f6",
     "background": "#0a0c10"
   },
@@ -19,7 +19,7 @@
     "wsPath": "/realtime"
   },
   "netcode": {
-    "defaultRoom": "aetheria-realm-v1",
-    "channelPrefix": "aetheria"
+    "defaultRoom": "sunpatch-acres-v1",
+    "channelPrefix": "sunpatch_acres"
   }
 }
