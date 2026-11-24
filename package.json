@@ -9,12 +9,15 @@
     "node": ">=18"
   },
   "scripts": {
-    "dev": "npm run dev:sunpatch",
+    "dev": "npm run dev:aetheria",
+    "dev:aetheria": "vite games/aetheria --port=3000 --host=0.0.0.0",
     "dev:sunpatch": "vite games/sunpatch-acres --port=3000 --host=0.0.0.0",
-    "build": "npm run build:sunpatch",
+    "build": "npm run build:aetheria && npm run build:sunpatch",
+    "build:aetheria": "vite build games/aetheria",
     "build:sunpatch": "vite build games/sunpatch-acres",
     "build:astrocade": "node scripts/build-astrocade.mjs games/sunpatch-acres",
-    "start": "tsx server.ts sunpatch-acres",
+    "start": "tsx server.ts aetheria",
+    "start:sunpatch": "tsx server.ts sunpatch-acres",
     "clean": "rm -rf dist build",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",

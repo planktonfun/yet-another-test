@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    background-color: #0d0f14;
+    color: #e2e8f0;
+    user-select: none;
+    -webkit-user-select: none;
+    overflow: hidden;
+    font-family: 'Space Mono', monospace;
+  }
+}
+
+.font-pixel {
+  font-family: 'Press Start 2P', cursive, monospace;
+}
+
+.pixel-art {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.defeated-overlay {
+  opacity: 0;
+  animation: defeated-reveal 700ms ease-out 900ms forwards;
+}
+
+.craft-complete-toast {
+  animation: craft-success-flash 3.2s ease-out forwards;
+}
+
+@keyframes defeated-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes craft-success-flash {
+  0%, 15% {
+    border-color: #ecfdf5;
+    box-shadow: 0 0 32px rgba(52, 211, 153, 0.9);
+    transform: translate(-50%, -8px) scale(1.05);
+  }
+  35% {
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+/* CRT Scanlines Overlay */
+.crt-overlay::before {
+  content: " ";
+  display: block;
+  position: absolute;
+  top: 0; left: 0; bottom: 0; right: 0;
+  background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%);
+  background-size: 100% 4px;
+  z-index: 40;
+  pointer-events: none;
+  opacity: 0.6;
+}
+
+/* Custom retro scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #11151c;
+}
+::-webkit-scrollbar-thumb {
+  background: #2b3342;
+  border-radius: 2px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3f4d63;
+}

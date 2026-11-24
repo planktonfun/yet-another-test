@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { attachOnlineRelay } from './packages/engine/src/relay.ts';
 
 const rootDirectory = dirname(fileURLToPath(import.meta.url));
-const game = process.argv[2] || process.env.GAME || 'sunpatch-acres';
+const game = process.argv[2] || process.env.GAME || 'aetheria';
 const gameDirectory = join(rootDirectory, 'games', game);
 const distDirectory = join(rootDirectory, 'dist', game);
 if (!existsSync(gameDirectory)) throw new Error(`No game named "${game}" in games/`);
