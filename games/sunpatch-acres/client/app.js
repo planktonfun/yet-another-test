@@ -180,6 +180,8 @@ export class App {
     this.state = 'title';
     this.stage.camMode = 'orbit';
     this.ui.showTitle();
+    // ?autostart=1 skips the title (embeds, tests and the realm check)
+    if (new URLSearchParams(location.search).get('autostart') === '1') this.startPlay();
   }
 
   /** Join the realm: the template's engine + prediction, exactly as GameView creates them. */
@@ -188,6 +190,8 @@ export class App {
     this.sound.unlock();
     this.server = new StatelessServerEngine(SUNPATCH);
     this.prediction = new PredictionEngine(this.server);
+    // dev builds only: the realm check (scripts/realm-check.mjs) drives the game through this handle
+    if (import.meta.env?.DEV) window.__realm = { server: this.server, prediction: this.prediction, game: SUNPATCH };
     this.localId = this.prediction.localPlayerId;
     const net = this.prediction.multiTab;
     // our farmer's name, before the first hello goes out
