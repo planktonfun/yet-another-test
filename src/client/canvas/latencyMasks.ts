@@ -4,8 +4,9 @@
  */
 
 import { TILE_SIZE } from '../../shared/domain/map.ts';
-import { SPELLS } from '../../shared/domain/spells.ts';
+import { SPELLS } from '../../games/aetheria/domain/spells.ts';
 import { type Direction, type Entity } from '../../shared/ecs/types.ts';
+import type { OptimisticAction } from '../../shared/game/types.ts';
 
 export type ParticleKind = 'debris' | 'smoke' | 'spark' | 'dust' | 'ember' | 'shard' | 'steam';
 export type SpritePose = 'idle' | 'windup' | 'brace' | 'strike' | 'ragdoll';
@@ -100,16 +101,7 @@ export interface HoverLootFx {
   collected: boolean;
 }
 
-export interface OptimisticAction {
-  type: 'move' | 'cast_spell' | 'gather' | 'till' | 'water' | 'plant' | 'harvest';
-  entityId: number;
-  x: number;
-  y: number;
-  targetX?: number;
-  targetY?: number;
-  dir?: Direction;
-  spellId?: string;
-}
+export type { OptimisticAction };
 
 export interface EntityVisualMaskState {
   visualX: number;

@@ -7,7 +7,9 @@ import React from 'react';
 import { Mic, MicOff, Loader2 } from 'lucide-react';
 import { type VoicePeerState, type VoiceStatus } from '../client/audio/proximityVoice.ts';
 import { type InternetStatus } from '../client/netcode/multiTabNetwork.ts';
-import { VOICE_PROXIMITY_RADIUS } from '../shared/domain/voice.ts';
+import { GAME_CONFIG } from '../games/aetheria/game.config.ts';
+
+const VOICE_PROXIMITY_RADIUS = GAME_CONFIG.voice.proximityRadius;
 
 interface VoiceChatControlProps {
   status: VoiceStatus;

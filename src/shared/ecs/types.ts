@@ -79,7 +79,8 @@ export interface CraftingComponent {
 
 export interface AppearanceComponent {
   name: string;
-  classType: 'mage' | 'knight' | 'ranger' | 'artisan';
+  /** The game's player class / role (e.g. 'mage'); the network picks one from `config.player.classes`. */
+  classType: string;
   skinTone: number; // 0-3
   hairStyle: number; // 0-3
   hairColor: number; // 0-4
@@ -88,16 +89,19 @@ export interface AppearanceComponent {
 
 export interface CombatComponent {
   isEnemy: boolean;
-  enemyType?: 'goblin' | 'dummy' | 'golem';
+  /** Game-defined kind of enemy (e.g. 'goblin'). */
+  enemyType?: string;
   aggroTargetId?: number | null;
   lastAttackTimestamp: number;
   spawnX?: number;
   spawnY?: number;
 }
 
+/** Gathering in progress at a resource node, projected from its committed `gather_committed` event. */
 export interface ActiveGather {
   nodeId: string;
-  nodeType: 'tree' | 'pine' | 'rock' | 'boulder' | 'branch' | 'weed';
+  /** The game's resource node type (e.g. 'tree', 'iron_ore'). */
+  nodeType: string;
   targetX: number;
   targetY: number;
   startedAt: number;
@@ -106,9 +110,13 @@ export interface ActiveGather {
   yieldQuantity: number;
 }
 
-/** A farming swing in progress (till / water / plant / harvest), projected from its committed event. */
+/**
+ * A timed action in progress (a farming swing, a tool use…), projected from its committed event so
+ * every client animates it. It ends by itself at `startedAt + durationMs`.
+ */
 export interface ActiveAction {
-  kind: 'till' | 'water' | 'plant' | 'harvest';
+  /** The game's action kind (e.g. 'till'). */
+  kind: string;
   targetX: number;
   targetY: number;
   startedAt: number;

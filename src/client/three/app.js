@@ -18,8 +18,8 @@ import * as THREE from 'three';
 import { StatelessServerEngine } from '../../server/statelessEngine.ts';
 import { PredictionEngine } from '../netcode/predictionEngine.ts';
 import { ProximityVoice } from '../audio/proximityVoice.ts';
-import { VOICE_PROXIMITY_RADIUS } from '../../shared/domain/voice.ts';
 import { GAME_CONFIG } from '../../config/game.config.ts';
+import { SUNPATCH } from '../../games/sunpatch/game.ts';
 import {
   generateInitialMap, isTileWalkable, isTillable, RESOURCE_GATHER_RANGE, WORKSTATION_RANGE,
 } from '../../shared/domain/map.ts';
@@ -48,7 +48,8 @@ import { clamp, el } from './util.js';
 
 const NAMES = ['Fern', 'Clover', 'Maple', 'Rowan', 'Hazel', 'Wren', 'Sage', 'Basil', 'Poppy', 'Alder', 'Birch', 'Daisy', 'Ivy', 'Moss', 'Olive', 'Pip', 'Reed', 'Thyme', 'Willow', 'Yarrow'];
 const DIRS = { down: [0, 1], up: [0, -1], left: [-1, 0], right: [1, 0] };
-const GATHER_MS = 1200; // the engine's gathering time (statelessEngine.ts)
+const GATHER_MS = 1200; // the engine's gathering time (shared/rules/gathering.ts)
+const VOICE_PROXIMITY_RADIUS = GAME_CONFIG.voice.proximityRadius;
 const WOOD = new Set(['tree', 'pine', 'branch']);
 const STONE = new Set(['rock', 'boulder']);
 const FARM_CMDS = new Set(['till', 'water', 'plant', 'harvest']);
@@ -134,7 +135,7 @@ export class App {
     this.smokeTimer = 0;
     this.frameAvg = 16;
     this.adaptCooldown = 3;
-    this.projected = { entities: new Map(), resourceNodes: new Map(), plots: new Map() };
+    this.projected = { entities: new Map(), resourceNodes: new Map(), world: { plots: new Map() } };
     const f = this.scene.structures.house.front;
     this.player.place(f[0] + 0.5, f[1] + 1.5, true);
     this.applyDay(true);
@@ -185,7 +186,7 @@ export class App {
   startPlay() {
     if (this.state === 'play') return;
     this.sound.unlock();
-    this.server = new StatelessServerEngine();
+    this.server = new StatelessServerEngine(SUNPATCH);
     this.prediction = new PredictionEngine(this.server);
     this.localId = this.prediction.localPlayerId;
     const net = this.prediction.multiTab;
@@ -206,7 +207,7 @@ export class App {
     net.onInternetStatusChange = () => this.ui.update();
     // proximity voice rides on the same PeerJS mesh as the game state (as in the template's GameView)
     if (VOICE_ALLOWED) {
-      this.voice = new ProximityVoice(net);
+      this.voice = new ProximityVoice(net, GAME_CONFIG.voice);
       this.voice.onStatusChange = (status, error) => this.onVoiceStatus(status, error);
       this.ui.showVoice(true);
       if (GAME_CONFIG.voice.enabledByDefault) void this.voice.enable();
@@ -674,7 +675,7 @@ export class App {
         this.prediction.localEntities.set(id, JSON.parse(JSON.stringify(authorEnt)));
       }
     }
-    if (this.scene.update(projected.resourceNodes, this.predictedPlots(projected.plots, now), now)) this.view.dirty = true;
+    if (this.scene.update(projected.resourceNodes, this.predictedPlots(projected.world.plots, now), now)) this.view.dirty = true;
   }
 
   /**
@@ -713,7 +714,7 @@ export class App {
   }
 
   plotAt(x, y) {
-    return this.predictedPlots(this.projected.plots, Date.now()).get(plotKey(x, y)) || null;
+    return this.predictedPlots(this.projected.world.plots, Date.now()).get(plotKey(x, y)) || null;
   }
 
   // ---------- controls ----------

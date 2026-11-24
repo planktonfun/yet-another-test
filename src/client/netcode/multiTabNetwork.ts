@@ -5,16 +5,34 @@
 
 import { Peer, type DataConnection } from 'peerjs';
 import { type ClientCommand, type ServerEvent } from '../../shared/protocol/schema.ts';
-import { encodeCommand, decodeCommand, encodeEvent, decodeEvent } from '../../shared/protocol/protobufCodec.ts';
+import { createCodec, type Codec } from '../../shared/protocol/protobufCodec.ts';
 import { type Entity } from '../../shared/ecs/types.ts';
-import { GAME_CONFIG } from '../../config/game.config.ts';
+import { type NetcodeConfig } from '../../shared/game/types.ts';
+
+export interface NetworkOptions {
+  /** Room, channel prefix and signaling server: the game's `config.netcode`. */
+  netcode: NetcodeConfig;
+  /** The game's codec (core envelope + its extension fields). Defaults to the core codec. */
+  codec?: Codec;
+  /** Classes a new player's `classType` is picked from (the game's `config.player.classes`). */
+  classes?: readonly string[];
+}
+
+/** Who sent a channel message, as the network knows them (not as the message claims). */
+export interface ChannelSender {
+  tabId: string;
+  entityId: number;
+  name?: string;
+}
+
+export type ChannelHandler = (payload: unknown, from: ChannelSender) => void;
 
 export interface MultiTabPeer {
   tabId: string;
   peerId?: string;
   entityId: number;
   name: string;
-  classType: 'mage' | 'knight' | 'ranger' | 'artisan';
+  classType: string;
   lastSeen: number;
   isHost?: boolean;
   /** Whether this player has joined proximity voice. */
@@ -40,7 +58,9 @@ export type MultiTabMessage =
     }
   | { type: 'bot_spawn_request'; msgId: string; tabId: string; entity: Entity }
   | { type: 'bot_spawn'; msgId: string; tabId: string; entity: Entity }
-  | { type: 'peer_directory'; msgId: string; tabId: string; peers: string[] };
+  | { type: 'peer_directory'; msgId: string; tabId: string; peers: string[] }
+  /** Non-authoritative messages between players (chat, emotes…), see `channel()`. */
+  | { type: 'channel'; msgId: string; tabId: string; entityId: number; channel: string; payload: unknown };
 
 export type DistributiveOmit<T, K extends keyof any> = T extends any ? Omit<T, K> : never;
 
@@ -52,12 +72,16 @@ export type InternetStatus = 'disabled' | 'connecting' | 'online' | 'error';
  * The Host peer acts as the authoritative realm simulator.
  */
 export class MultiTabNetwork {
-  private channel: BroadcastChannel | null = null;
+  /** Same-browser transport between tabs. */
+  private localChannel: BroadcastChannel | null = null;
   private peer: Peer | null = null;
   private peerConnections: Map<string, DataConnection> = new Map();
   private processedMsgIds: Set<string> = new Set();
   private localTabs = new Set<string>();
   private messageSeq = 0;
+  private readonly netcode: NetcodeConfig;
+  private readonly codec: Codec;
+  private readonly channelHandlers = new Map<string, Set<ChannelHandler>>();
 
   public tabId: string;
   public peerId: string = '';
@@ -92,21 +116,23 @@ export class MultiTabNetwork {
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
   private beforeUnloadHandler: (() => void) | null = null;
 
-  constructor() {
+  constructor(options: NetworkOptions) {
+    this.netcode = options.netcode;
+    this.codec = options.codec ?? createCodec();
     this.tabId = `tab_${this.randomHex(10)}`;
 
     // Resolve room ID from URL query (?room=...) or default to a stable shared room
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      const rawRoom = params.get('room') || GAME_CONFIG.netcode.defaultRoom;
-      this.roomId = rawRoom.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || GAME_CONFIG.netcode.defaultRoom;
+      const rawRoom = params.get('room') || this.netcode.defaultRoom;
+      this.roomId = rawRoom.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || this.netcode.defaultRoom;
     } else {
-      this.roomId = GAME_CONFIG.netcode.defaultRoom;
+      this.roomId = this.netcode.defaultRoom;
     }
 
     this.localEntityId = this.registerThisTab();
 
-    const classOptions: MultiTabPeer['classType'][] = ['mage', 'knight', 'ranger', 'artisan'];
+    const classOptions = options.classes?.length ? options.classes : ['player'];
     this.localClass = classOptions[Math.floor(Math.random() * classOptions.length)];
     this.localName = `Traveler ${this.localEntityId.toString(36).slice(-5)}`;
 
@@ -114,8 +140,8 @@ export class MultiTabNetwork {
       // 1. Local sub-millisecond tab communication via BroadcastChannel
       if ('BroadcastChannel' in window) {
         try {
-          this.channel = new BroadcastChannel(`${GAME_CONFIG.netcode.channelPrefix}_bc_${this.roomId}`);
-          this.channel.onmessage = (event: MessageEvent<MultiTabMessage>) => this.handleMessage(event.data, 'local');
+          this.localChannel = new BroadcastChannel(`${this.netcode.channelPrefix}_bc_${this.roomId}`);
+          this.localChannel.onmessage = (event: MessageEvent<MultiTabMessage>) => this.handleMessage(event.data, 'local');
         } catch (err) {
           console.warn('BroadcastChannel initialization failed:', err);
         }
@@ -198,13 +224,13 @@ export class MultiTabNetwork {
     if (typeof localStorage === 'undefined') return fallbackId;
     try {
       const now = Date.now();
-      const raw = localStorage.getItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`);
+      const raw = localStorage.getItem(`${this.netcode.channelPrefix}_active_tabs_${this.roomId}`);
       let tabs: Array<{ tabId: string; entityId: number; lastSeen: number }> = raw ? JSON.parse(raw) : [];
       tabs = tabs.filter((tab) => now - tab.lastSeen < 6000);
       const usedIds = new Set(tabs.map((tab) => tab.entityId));
       const entityId = this.randomEntityId(usedIds);
       tabs.push({ tabId: this.tabId, entityId, lastSeen: now });
-      localStorage.setItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`, JSON.stringify(tabs));
+      localStorage.setItem(`${this.netcode.channelPrefix}_active_tabs_${this.roomId}`, JSON.stringify(tabs));
       return entityId;
     } catch (err) {
       console.warn('Could not register tab in local storage:', err);
@@ -216,13 +242,13 @@ export class MultiTabNetwork {
     if (typeof localStorage === 'undefined') return;
     try {
       const now = Date.now();
-      const raw = localStorage.getItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`);
+      const raw = localStorage.getItem(`${this.netcode.channelPrefix}_active_tabs_${this.roomId}`);
       let tabs: Array<{ tabId: string; entityId: number; lastSeen: number }> = raw ? JSON.parse(raw) : [];
       tabs = tabs.filter((tab) => now - tab.lastSeen < 6000);
       const me = tabs.find((tab) => tab.tabId === this.tabId);
       if (me) me.lastSeen = now;
       else tabs.push({ tabId: this.tabId, entityId: this.localEntityId, lastSeen: now });
-      localStorage.setItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`, JSON.stringify(tabs));
+      localStorage.setItem(`${this.netcode.channelPrefix}_active_tabs_${this.roomId}`, JSON.stringify(tabs));
     } catch (err) {
       console.warn('Could not refresh tab registration:', err);
     }
@@ -231,11 +257,11 @@ export class MultiTabNetwork {
   private unregisterThisTab() {
     if (typeof localStorage === 'undefined') return;
     try {
-      const raw = localStorage.getItem(`${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`);
+      const raw = localStorage.getItem(`${this.netcode.channelPrefix}_active_tabs_${this.roomId}`);
       if (!raw) return;
       const tabs: Array<{ tabId: string; entityId: number; lastSeen: number }> = JSON.parse(raw);
       localStorage.setItem(
-        `${GAME_CONFIG.netcode.channelPrefix}_active_tabs_${this.roomId}`,
+        `${this.netcode.channelPrefix}_active_tabs_${this.roomId}`,
         JSON.stringify(tabs.filter((tab) => tab.tabId !== this.tabId))
       );
     } catch (err) {
@@ -303,7 +329,7 @@ export class MultiTabNetwork {
   }
 
   private peerOptions() {
-    const server = GAME_CONFIG.netcode.peerServer;
+    const server = this.netcode.peerServer;
     return server ? { debug: 1, host: server.host, port: server.port, path: server.path, secure: server.secure } : { debug: 1 };
   }
 
@@ -524,7 +550,7 @@ export class MultiTabNetwork {
 
   private broadcast(msg: MultiTabMessage) {
     try {
-      this.channel?.postMessage(msg);
+      this.localChannel?.postMessage(msg);
     } catch (err) {
       console.error(`Failed to broadcast ${msg.type} locally:`, err);
     }
@@ -582,7 +608,7 @@ export class MultiTabNetwork {
 
   public broadcastCommand(cmd: ClientCommand, requestId: string) {
     try {
-      const binary = encodeCommand(cmd);
+      const binary = this.codec.encodeCommand(cmd);
       const message = this.createMessage<MultiTabMessage>({
         type: 'binary_command',
         tabId: this.tabId,
@@ -612,7 +638,7 @@ export class MultiTabNetwork {
 
   public broadcastEvent(evt: ServerEvent) {
     try {
-      const binary = encodeEvent(evt);
+      const binary = this.codec.encodeEvent(evt);
       const message = this.createMessage<MultiTabMessage>({
         type: 'binary_event',
         tabId: this.tabId,
@@ -639,7 +665,7 @@ export class MultiTabNetwork {
       tabId: this.tabId,
       targetTabId,
       entities,
-      events: events.map(encodeEvent),
+      events: events.map((event) => this.codec.encodeEvent(event)),
       resourceNodes,
     });
     this.broadcastEverywhere(message);
@@ -665,6 +691,37 @@ export class MultiTabNetwork {
         })
       );
     }
+  }
+
+  /**
+   * A named channel for messages between players that don't go through the realm authority:
+   * chat, emotes, pings. Best effort, never validated or stored, delivered to every tab and peer
+   * in the room. `payload` must be plain JSON-like data. Handlers get the sender as the network
+   * knows them. Use commands (sendCommand) for anything that changes the game.
+   */
+  public channel(name: string) {
+    return {
+      send: (payload: unknown) => {
+        this.broadcastEverywhere(
+          this.createMessage<MultiTabMessage>({
+            type: 'channel',
+            tabId: this.tabId,
+            entityId: this.localEntityId,
+            channel: name,
+            payload,
+          })
+        );
+      },
+      /** Subscribe; returns the unsubscribe function. */
+      on: (handler: ChannelHandler) => {
+        let handlers = this.channelHandlers.get(name);
+        if (!handlers) this.channelHandlers.set(name, (handlers = new Set()));
+        handlers.add(handler);
+        return () => {
+          handlers!.delete(handler);
+        };
+      },
+    };
   }
 
   public toggleInternet() {
@@ -737,7 +794,7 @@ export class MultiTabNetwork {
         const peer = this.upsertPeer(msg, transport);
         try {
           const rawBytes = msg.binary instanceof Uint8Array ? msg.binary : Uint8Array.from(msg.binary as number[]);
-          const decoded = decodeCommand(rawBytes);
+          const decoded = this.codec.decodeCommand(rawBytes);
           this.onRemoteCommand?.(decoded, peer, msg.requestId);
         } catch (err) {
           console.error('Failed to decode binary command:', err);
@@ -755,7 +812,7 @@ export class MultiTabNetwork {
         const peer = this.upsertPeer(msg, transport);
         try {
           const rawBytes = msg.binary instanceof Uint8Array ? msg.binary : Uint8Array.from(msg.binary as number[]);
-          const decoded = decodeEvent(rawBytes);
+          const decoded = this.codec.decodeEvent(rawBytes);
           this.onRemoteEvent?.(decoded, peer);
         } catch (err) {
           console.error('Failed to decode binary event:', err);
@@ -775,7 +832,7 @@ export class MultiTabNetwork {
         if (msg.targetTabId === this.tabId) {
           try {
             const decodedEvents = msg.events.map((e) =>
-              decodeEvent(e instanceof Uint8Array ? e : Uint8Array.from(e as number[]))
+              this.codec.decodeEvent(e instanceof Uint8Array ? e : Uint8Array.from(e as number[]))
             );
             this.onSyncSnapshot?.(msg.entities, decodedEvents, msg.resourceNodes);
           } catch (err) {
@@ -798,6 +855,21 @@ export class MultiTabNetwork {
           this.onBotSpawn?.(msg.entity);
         }
         break;
+
+      case 'channel': {
+        const handlers = this.channelHandlers.get(msg.channel);
+        if (!handlers?.size) break;
+        const peer = this.peers.get(msg.tabId);
+        const from: ChannelSender = { tabId: msg.tabId, entityId: peer?.entityId ?? msg.entityId, name: peer?.name };
+        for (const handler of handlers) {
+          try {
+            handler(msg.payload, from);
+          } catch (err) {
+            console.error(`Channel "${msg.channel}" handler failed:`, err);
+          }
+        }
+        break;
+      }
 
       case 'peer_directory':
         if (Array.isArray(msg.peers)) {
@@ -888,15 +960,15 @@ export class MultiTabNetwork {
     }
     this.peerConnections.clear();
 
-    if (this.channel) {
+    if (this.localChannel) {
       const goodbye = this.createMessage<MultiTabMessage>({
         type: 'goodbye',
         tabId: this.tabId,
         entityId: this.localEntityId,
       });
       this.broadcast(goodbye);
-      this.channel.close();
-      this.channel = null;
+      this.localChannel.close();
+      this.localChannel = null;
     }
 
     this.unregisterThisTab();

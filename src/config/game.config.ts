@@ -62,6 +62,8 @@ export const GAME_CONFIG = {
     /** Spawn tile: just below the farmhouse door. Must be walkable in src/shared/domain/map.ts. */
     startX: 6,
     startY: 8,
+    /** Every player is a farmer (the network picks `appearance.classType` from this list). */
+    classes: ['farmer'],
     /** Movement speed in tiles/second. */
     speed: 4.2,
     maxHp: 100,

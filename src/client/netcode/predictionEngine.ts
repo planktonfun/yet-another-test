@@ -4,23 +4,15 @@
  */
 
 import { type ClientCommand, type ServerEvent } from '../../shared/protocol/schema.ts';
-import { type Entity, type Direction, COMPONENT_MASK } from '../../shared/ecs/types.ts';
+import { type Entity, COMPONENT_MASK } from '../../shared/ecs/types.ts';
 import { StatelessServerEngine } from '../../server/statelessEngine.ts';
-import { encodeCommand, decodeCommand, encodeEvent, decodeEvent, inspectWireMetrics, type WireInspectionMetrics } from '../../shared/protocol/protobufCodec.ts';
+import { inspectWireMetrics, type WireInspectionMetrics } from '../../shared/protocol/protobufCodec.ts';
 import { MultiTabNetwork } from './multiTabNetwork.ts';
 import { updateEntityMovement } from '../../shared/ecs/movementSystem.ts';
-import { isTileWalkable, RESOURCE_GATHER_RANGE } from '../../shared/domain/map.ts';
-import { type OptimisticAction } from '../canvas/latencyMasks.ts';
-import { computeProjectedSpellState, validateSpellCommand } from './spellValidation.ts';
-import { GAME_CONFIG } from '../../config/game.config.ts';
-import { FARM_ACTIONS, type FarmActionKind } from '../../shared/domain/farming.ts';
+import { clone } from '../../shared/game/helpers.ts';
+import type { Game, OptimisticAction, RealmMap, ServerGhostState } from '../../shared/game/types.ts';
 
-const FARM_EVENT_KIND: Record<string, FarmActionKind | undefined> = {
-  till_committed: 'till',
-  water_committed: 'water',
-  plant_committed: 'plant',
-  harvest_committed: 'harvest',
-};
+export type { OptimisticAction, ServerGhostState } from '../../shared/game/types.ts';
 
 export interface NetworkPacketRecord {
   id: number;
@@ -31,20 +23,14 @@ export interface NetworkPacketRecord {
   payload: ClientCommand | ServerEvent;
 }
 
-export interface ServerGhostState {
-  finalStateX: number;
-  finalStateY: number;
-  dir: Direction;
-  moving: boolean;
-  isCasting: boolean;
-  castSpellId?: string;
-  castTargetX?: number;
-  castTargetY?: number;
-  pingMs: number;
-}
-
-export class PredictionEngine {
-  public server: StatelessServerEngine;
+/**
+ * The client side of the realm: optimistic prediction, reconciliation with committed events,
+ * and the realm leader's command execution. It drives the game's rules (predict / precheck /
+ * apply) and never contains game rules itself.
+ */
+export class PredictionEngine<W = any, M extends RealmMap = any> {
+  public readonly game: Game<W, M>;
+  public server: StatelessServerEngine<W, M>;
   public multiTab: MultiTabNetwork;
   public localPlayerId: number;
   public localEntities: Map<number, Entity> = new Map();
@@ -53,7 +39,7 @@ export class PredictionEngine {
   public packetHistory: NetworkPacketRecord[] = [];
   public nextPacketId = 1;
 
-  public pingMs: number = GAME_CONFIG.netcode.defaultPingMs;
+  public pingMs: number;
   public simulatedJitter: number = 8;
   public isConnected: boolean = true;
   public onEventReceived?: (event: ServerEvent) => void;
@@ -61,14 +47,7 @@ export class PredictionEngine {
   public onOptimisticAction?: (action: OptimisticAction) => void;
 
   // Authoritative Server Shadow Ghost: Placed at the FINAL COMMITTED STATE
-  public serverGhostPosition: ServerGhostState = {
-    finalStateX: 15,
-    finalStateY: 12,
-    dir: 'down',
-    moving: false,
-    isCasting: false,
-    pingMs: GAME_CONFIG.netcode.defaultPingMs,
-  };
+  public serverGhostPosition: ServerGhostState;
 
   // Bot autonomous wander timers
   private botWanderTimers: Map<number, number> = new Map();
@@ -77,11 +56,28 @@ export class PredictionEngine {
   private nextBotIdOffset = 0;
   private pendingRequestCommands: Map<string, ClientCommand> = new Map();
 
-  constructor(server: StatelessServerEngine) {
+  constructor(server: StatelessServerEngine<W, M>) {
     this.server = server;
-    this.multiTab = new MultiTabNetwork();
+    this.game = server.game;
+    const config = this.game.config;
+    this.pingMs = config.netcode.defaultPingMs;
+    this.serverGhostPosition = {
+      finalStateX: config.player.startX,
+      finalStateY: config.player.startY,
+      dir: 'down',
+      moving: false,
+      isCasting: false,
+      pingMs: config.netcode.defaultPingMs,
+    };
+    // Every player joins the game's realm automatically (config.netcode.defaultRoom, or ?room=…)
+    this.multiTab = new MultiTabNetwork({ netcode: config.netcode, codec: this.game.codec, classes: config.player.classes });
     this.localPlayerId = this.multiTab.localEntityId;
     this.server.setLocalPlayer(this.localPlayerId, this.multiTab.localName, this.multiTab.localClass);
+    this.server.setPresence(
+      (entityId) =>
+        entityId === this.localPlayerId ||
+        Array.from(this.multiTab.peers.values()).some((peer) => peer.entityId === entityId)
+    );
     this.syncInitialState();
 
     this.server.eventStore.subscribe((event) => {
@@ -210,13 +206,6 @@ export class PredictionEngine {
   }
 
   /**
-   * Computes effective spellbook & mana including unacknowledged optimistic casts
-   */
-  public getProjectedSpellState(entityId: number, now = Date.now()) {
-    return computeProjectedSpellState(this.localEntities.get(entityId), this.pendingCommands, now);
-  }
-
-  /**
    * Sends a client command over the simulated binary Protobuf network link
    */
   public sendCommand(cmd: ClientCommand): { success: boolean; reason?: string } {
@@ -224,23 +213,20 @@ export class PredictionEngine {
       return { success: false, reason: 'Disconnected from server' };
     }
 
-    // Client-side pre-validation: never send or optimistically animate spells that cannot be cast
-    if (cmd.type === 'cast_spell') {
-      const checkNow = cmd.clientTimestamp || Date.now();
-      const check = validateSpellCommand(
-        this.localEntities.get(cmd.entityId),
-        cmd,
-        this.pendingCommands,
-        checkNow
-      );
-      if (!check.canCast) {
-        return { success: false, reason: check.reason };
-      }
+    // Client-side pre-validation: never send or optimistically animate commands that cannot succeed
+    const rule = this.game.commands[cmd.type];
+    if (rule?.precheck) {
+      const reason = rule.precheck(cmd, {
+        entity: this.localEntities.get(cmd.entityId),
+        pendingCommands: this.pendingCommands,
+        now: cmd.clientTimestamp || Date.now(),
+      });
+      if (reason) return { success: false, reason };
     }
 
     // 1. Encode to binary Protobuf
-    const binary = encodeCommand(cmd);
-    const decodedCmd = decodeCommand(binary);
+    const binary = this.game.codec.encodeCommand(cmd);
+    const decodedCmd = this.game.codec.decodeCommand(binary);
     const metrics = inspectWireMetrics(cmd, binary);
 
     // Record in packet history
@@ -277,17 +263,6 @@ export class PredictionEngine {
     const localCommand = sourceTabId === this.multiTab.tabId
       ? this.pendingRequestCommands.get(requestId) ?? cmd
       : cmd;
-    if (
-      cmd.type === 'trade' &&
-      cmd.tradeTargetId !== this.localPlayerId &&
-      !Array.from(this.multiTab.peers.values()).some((peer) => peer.entityId === cmd.tradeTargetId)
-    ) {
-      const reason = 'Trade partner is no longer online';
-      this.pendingRequestCommands.delete(requestId);
-      if (sourceTabId === this.multiTab.tabId) this.rollbackPrediction(localCommand, reason);
-      else this.multiTab.rejectCommand(sourceTabId, requestId, reason);
-      return;
-    }
     const result = this.server.processCommand(cmd);
     if (!result.success) {
       this.pendingRequestCommands.delete(requestId);
@@ -299,136 +274,16 @@ export class PredictionEngine {
   private applyOptimisticCommand(cmd: ClientCommand, emitFx = false) {
     const ent = this.localEntities.get(cmd.entityId);
     if (!ent) return;
-
-    if (cmd.type === 'move' && ent.position) {
-      if (ent.activeGather) {
-        ent.activeGather = null;
-      }
-      const tx = cmd.targetX ?? ent.position.x;
-      const ty = cmd.targetY ?? ent.position.y;
-      ent.position.targetX = tx;
-      ent.position.targetY = ty;
-      ent.position.moving = true;
-
-      const dx = tx - ent.position.x;
-      const dy = ty - ent.position.y;
-      let moveDir: Direction = ent.position.dir;
-      if (Math.abs(dx) > Math.abs(dy)) {
-        moveDir = dx > 0 ? 'right' : 'left';
-      } else if (Math.abs(dy) > 0.01) {
-        moveDir = dy > 0 ? 'down' : 'up';
-      }
-
-      if (emitFx) {
-        this.onOptimisticAction?.({
-          type: 'move',
-          entityId: cmd.entityId,
-          x: ent.position.x,
-          y: ent.position.y,
-          targetX: tx,
-          targetY: ty,
-          dir: moveDir,
-        });
-      }
-
-      // The GHOST is immediately placed at the FINAL COMMITTED STATE!
-      if (cmd.entityId === this.localPlayerId) {
-        this.serverGhostPosition.finalStateX = tx;
-        this.serverGhostPosition.finalStateY = ty;
-        this.serverGhostPosition.moving = true;
-        this.serverGhostPosition.dir = moveDir;
-      }
-    } else if (cmd.type === 'cast_spell' && cmd.entityId === this.localPlayerId) {
-      if (ent.activeGather) {
-        ent.activeGather = null;
-      }
-      if (emitFx && ent.position && cmd.spellId) {
-        this.onOptimisticAction?.({
-          type: 'cast_spell',
-          entityId: cmd.entityId,
-          x: ent.position.x,
-          y: ent.position.y,
-          targetX: cmd.targetX ?? ent.position.x,
-          targetY: cmd.targetY ?? ent.position.y,
-          spellId: cmd.spellId,
-        });
-      }
-      this.serverGhostPosition.isCasting = true;
-      this.serverGhostPosition.castSpellId = cmd.spellId;
-      this.serverGhostPosition.castTargetX = cmd.targetX;
-      this.serverGhostPosition.castTargetY = cmd.targetY;
-    } else if (cmd.type === 'till' || cmd.type === 'water' || cmd.type === 'plant' || cmd.type === 'harvest') {
-      if (!ent.position || cmd.targetX === undefined || cmd.targetY === undefined) return;
-      const dx = cmd.targetX - ent.position.x;
-      const dy = cmd.targetY - ent.position.y;
-      if (Math.abs(dx) > Math.abs(dy)) ent.position.dir = dx > 0 ? 'right' : 'left';
-      else if (Math.abs(dy) > 0.01) ent.position.dir = dy > 0 ? 'down' : 'up';
-      ent.activeAction = {
-        kind: cmd.type,
-        targetX: cmd.targetX,
-        targetY: cmd.targetY,
-        startedAt: Date.now(),
-        durationMs: FARM_ACTIONS[cmd.type].durationMs,
-        itemId: cmd.itemId,
-      };
-      if (emitFx) {
-        this.onOptimisticAction?.({
-          type: cmd.type,
-          entityId: cmd.entityId,
-          x: ent.position.x,
-          y: ent.position.y,
-          targetX: cmd.targetX,
-          targetY: cmd.targetY,
-          dir: ent.position.dir,
-        });
-      }
-    } else if (cmd.type === 'gather') {
-      const node = this.server.mapData.resourceNodes.find((n) => n.id === cmd.nodeId);
-      if (node && ent.position) {
-        // Strict adjacency range and moving validation: never predict if out of range or walking
-        const dist = Math.hypot(node.x - ent.position.x, node.y - ent.position.y);
-        if (dist > RESOURCE_GATHER_RANGE || ent.position.moving) {
-          return;
-        }
-
-        // Face toward node
-        const dx = node.x - ent.position.x;
-        const dy = node.y - ent.position.y;
-        if (Math.abs(dx) > Math.abs(dy)) {
-          ent.position.dir = dx > 0 ? 'right' : 'left';
-        } else if (Math.abs(dy) > 0.01) {
-          ent.position.dir = dy > 0 ? 'down' : 'up';
-        }
-        ent.position.moving = false;
-
-        ent.activeGather = {
-          nodeId: node.id,
-          nodeType: node.type,
-          targetX: node.x,
-          targetY: node.y,
-          startedAt: Date.now(),
-          durationMs: 1200,
-          yieldItemId: node.yieldItemId,
-          yieldQuantity: node.yieldQuantity,
-        };
-
-        if (emitFx) {
-          this.onOptimisticAction?.({
-            type: 'gather',
-            entityId: cmd.entityId,
-            x: ent.position.x,
-            y: ent.position.y,
-            targetX: node.x,
-            targetY: node.y,
-          });
-        }
-
-        if (cmd.entityId === this.localPlayerId) {
-          this.serverGhostPosition.finalStateX = node.x;
-          this.serverGhostPosition.finalStateY = node.y;
-        }
-      }
-    }
+    this.game.commands[cmd.type]?.predict?.(cmd, {
+      now: Date.now(),
+      entity: ent,
+      entities: this.localEntities,
+      map: this.server.mapData,
+      isLocalPlayer: cmd.entityId === this.localPlayerId,
+      ghost: this.serverGhostPosition,
+      emitFx,
+      fx: (action: OptimisticAction) => this.onOptimisticAction?.(action),
+    });
   }
 
   private rollbackPrediction(cmd: ClientCommand, reason: string) {
@@ -459,8 +314,8 @@ export class PredictionEngine {
   }
 
   private handleServerEvent(event: ServerEvent) {
-    const binary = encodeEvent(event);
-    const decodedEvent = decodeEvent(binary);
+    const binary = this.game.codec.encodeEvent(event);
+    const decodedEvent = this.game.codec.decodeEvent(binary);
     const metrics = inspectWireMetrics(event, binary);
 
     this.packetHistory.unshift({
@@ -475,21 +330,8 @@ export class PredictionEngine {
 
     this.committedEvents.push(decodedEvent);
 
-    const eventToCommandType: Record<string, ClientCommand['type'] | undefined> = {
-      spell_committed: 'cast_spell',
-      path_committed: 'move',
-      gather_committed: 'gather',
-      craft_committed: 'craft',
-      trade_committed: 'trade',
-      item_used: 'use_item',
-      till_committed: 'till',
-      water_committed: 'water',
-      plant_committed: 'plant',
-      harvest_committed: 'harvest',
-      ship_committed: 'ship',
-      buy_committed: 'buy',
-    };
-    const expectedCmdType = eventToCommandType[event.type];
+    // The committed event confirms our oldest pending command of the matching type
+    const expectedCmdType = this.game.confirmations[event.type];
     if (expectedCmdType && event.entityId === this.localPlayerId && this.pendingCommands.length > 0) {
       const idx = this.pendingCommands.findIndex((c) => c.type === expectedCmdType);
       if (idx !== -1) {
@@ -507,110 +349,19 @@ export class PredictionEngine {
     if (!entity) {
       const serverEnt = this.server.getCurrentState(Date.now()).entities.get(event.entityId);
       if (serverEnt) {
-        entity = JSON.parse(JSON.stringify(serverEnt)) as Entity;
+        entity = clone(serverEnt);
         this.localEntities.set(event.entityId, entity);
       }
     }
 
-    if (event.type === 'path_committed' && entity?.position && event.targetX !== undefined && event.targetY !== undefined) {
-      if ((event.durationMs ?? 500) <= 50) {
-        entity.position.x = event.targetX;
-        entity.position.y = event.targetY;
-        entity.position.targetX = event.targetX;
-        entity.position.targetY = event.targetY;
-        entity.position.moving = false;
-      } else if (event.entityId !== this.localPlayerId) {
-        // Remote entity: update target and let updateEntityMovement smoothly integrate
-        if (event.startX !== undefined && event.startY !== undefined) {
-          const drift = Math.hypot(entity.position.x - event.startX, entity.position.y - event.startY);
-          if (drift > 1.2 || !entity.position.moving) {
-            entity.position.x = event.startX;
-            entity.position.y = event.startY;
-          }
-        }
-        entity.position.targetX = event.targetX;
-        entity.position.targetY = event.targetY;
-        entity.position.moving = true;
-      } else {
-        // Local entity: already predicted; ensure target is aligned
-        entity.position.targetX = event.targetX;
-        entity.position.targetY = event.targetY;
-        entity.position.moving = true;
-      }
-    } else if (event.type === 'entity_died' && entity?.position) {
-      entity.position.moving = false;
-      entity.position.targetX = entity.position.x;
-      entity.position.targetY = entity.position.y;
-    } else if (
-      event.type === 'entity_respawned' &&
-      entity?.position &&
-      event.targetX !== undefined &&
-      event.targetY !== undefined
-    ) {
-      entity.position.x = event.targetX;
-      entity.position.y = event.targetY;
-      entity.position.targetX = event.targetX;
-      entity.position.targetY = event.targetY;
-      entity.position.moving = false;
-    } else if (event.type === 'gather_committed' && entity?.position && event.nodeId) {
-      const node = this.server.mapData.resourceNodes.find((resource) => resource.id === event.nodeId);
-      if (node) {
-        const dx = node.x - entity.position.x;
-        const dy = node.y - entity.position.y;
-        if (Math.abs(dx) > Math.abs(dy)) entity.position.dir = dx > 0 ? 'right' : 'left';
-        else if (Math.abs(dy) > 0.01) entity.position.dir = dy > 0 ? 'down' : 'up';
-        entity.position.moving = false;
-        entity.activeGather = {
-          nodeId: node.id,
-          nodeType: node.type,
-          targetX: node.x,
-          targetY: node.y,
-          startedAt: event.startedAt || event.timestamp,
-          durationMs: event.durationMs || 1200,
-          yieldItemId: event.itemId || node.yieldItemId,
-          yieldQuantity: event.quantity || node.yieldQuantity,
-        };
-      }
-    }
-
-    const farmKind = FARM_EVENT_KIND[event.type];
-    if (farmKind && entity?.position && event.targetX !== undefined && event.targetY !== undefined) {
-      const dx = event.targetX - entity.position.x;
-      const dy = event.targetY - entity.position.y;
-      if (Math.abs(dx) > Math.abs(dy)) entity.position.dir = dx > 0 ? 'right' : 'left';
-      else if (Math.abs(dy) > 0.01) entity.position.dir = dy > 0 ? 'down' : 'up';
-      const startedAt = event.startedAt || event.timestamp;
-      const durationMs = event.durationMs || FARM_ACTIONS[farmKind].durationMs;
-      // the local farmer's swing already started optimistically
-      if (event.entityId !== this.localPlayerId || !entity.activeAction) {
-        entity.activeAction = {
-          kind: farmKind,
-          targetX: event.targetX,
-          targetY: event.targetY,
-          startedAt,
-          durationMs,
-          itemId: event.itemId || undefined,
-        };
-      }
-    }
-
-    if (event.entityId === this.localPlayerId) {
-      if (event.type === 'path_committed' && event.targetX !== undefined && event.targetY !== undefined) {
-        this.serverGhostPosition.finalStateX = event.targetX;
-        this.serverGhostPosition.finalStateY = event.targetY;
-        this.serverGhostPosition.moving = true;
-      } else if (event.type === 'spell_committed') {
-        this.serverGhostPosition.isCasting = (event.durationMs || 0) > 0;
-        this.serverGhostPosition.castSpellId = event.spellId;
-        this.serverGhostPosition.castTargetX = event.targetX;
-        this.serverGhostPosition.castTargetY = event.targetY;
-      } else if (event.type === 'spell_interrupted' || event.type === 'spell_impact') {
-        this.serverGhostPosition.isCasting = false;
-      } else if (event.type === 'gather_committed' && event.targetX !== undefined && event.targetY !== undefined) {
-        this.serverGhostPosition.finalStateX = event.targetX;
-        this.serverGhostPosition.finalStateY = event.targetY;
-      }
-    }
+    // The game's rule shows the event on the live entities right away (smoothing, animations, ghost)
+    this.game.events[event.type]?.apply?.(event, {
+      entity,
+      entities: this.localEntities,
+      map: this.server.mapData,
+      isLocalPlayer: event.entityId === this.localPlayerId,
+      ghost: this.serverGhostPosition,
+    });
 
     this.onEventReceived?.(decodedEvent);
   }
@@ -622,18 +373,15 @@ export class PredictionEngine {
    * - Keeps ghost updated at the committed destination
    */
   public updateSimulation(dt: number, now: number) {
-    const tiles = this.server.mapData.tiles;
-
     // The realm authority alone chooses NPC and peer-bot paths; every tab
     // applies those committed paths and advances the same actors locally.
     if (this.multiTab.isLeader) {
-      this.server.processCombat(now);
+      this.server.tick(now);
       for (const ent of this.localEntities.values()) {
         if (
           !ent.position ||
           ent.id === this.localPlayerId ||
           ent.combat?.isEnemy ||
-          ent.id === 10 ||
           this.remoteTabEntityIds.has(ent.id) ||
           (ent.health && ent.health.current <= 0)
         ) continue;
@@ -656,7 +404,7 @@ export class PredictionEngine {
           const nx = Math.round(ent.position.x + choice.dx);
           const ny = Math.round(ent.position.y + choice.dy);
 
-          if (isTileWalkable(nx, ny, tiles)) {
+          if (this.server.isWalkable(nx, ny)) {
             const durationMs = Math.round((Math.hypot(nx - ent.position.x, ny - ent.position.y) / (ent.position.speed || 3.5)) * 1000);
             this.server.eventStore.append({
               type: 'path_committed',
@@ -717,40 +465,23 @@ export class PredictionEngine {
       peerId = 200 + ((peerId - 199) % 800);
     }
     const peerName = `Traveler #${peerId % 100}`;
-    const classes: ('mage' | 'knight' | 'ranger' | 'artisan')[] = ['knight', 'ranger', 'artisan', 'mage'];
-    const chosenClass = classes[peerId % classes.length];
-
-    const startX = 14 + (Math.random() * 4 - 2);
-    const startY = 11 + (Math.random() * 4 - 2);
-
-    const ent: Entity = {
-      id: peerId,
-      mask: COMPONENT_MASK.POSITION | COMPONENT_MASK.HEALTH | COMPONENT_MASK.APPEARANCE,
-      position: {
-        x: startX,
-        y: startY,
-        targetX: startX,
-        targetY: startY,
-        speed: 2.8,
-        moving: false,
-        dir: 'down',
-      },
-      health: {
-        current: 100,
-        max: 100,
-      },
-      appearance: {
-        name: peerName,
-        classType: chosenClass,
-        skinTone: 2,
-        hairStyle: 2,
-        hairColor: 3,
-        outfitColor: 2,
-      },
-    };
-
+    const ent = this.game.createBot ? this.game.createBot(peerId, peerName) : this.defaultBot(peerId, peerName);
     this.multiTab.requestBotSpawn(ent);
     return peerId;
+  }
+
+  /** A wandering simulated player near the spawn, for games that don't define `createBot`. */
+  private defaultBot(id: number, name: string): Entity {
+    const { player } = this.game.config;
+    const classes = player.classes?.length ? player.classes : ['player'];
+    const startX = player.startX + (Math.random() * 4 - 2);
+    const startY = player.startY + (Math.random() * 4 - 2);
+    return {
+      id,
+      mask: COMPONENT_MASK.POSITION | COMPONENT_MASK.APPEARANCE,
+      position: { x: startX, y: startY, targetX: startX, targetY: startY, speed: 2.8, moving: false, dir: 'down' },
+      appearance: { name, classType: classes[id % classes.length], skinTone: 2, hairStyle: 2, hairColor: 3, outfitColor: 2 },
+    };
   }
 
   /**

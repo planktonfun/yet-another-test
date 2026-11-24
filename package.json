@@ -17,7 +17,7 @@
     "clean": "rm -rf dist server.js",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/shared/domain/map.test.ts src/shared/domain/voice.test.ts src/shared/ecs/ecs.test.ts src/server/onlineRelay.test.ts src/server/farm.test.ts tests/architecture.test.ts",
+    "test": "node --experimental-strip-types --test src/shared/domain/map.test.ts src/shared/voice.test.ts src/server/onlineRelay.test.ts src/games/sunpatch/farm.test.ts src/games/aetheria/aetheria.test.ts src/games/aetheria/domain/map.test.ts tests/architecture.test.ts",
     "build:astrocade": "node scripts/build-astrocade.mjs"
   },
   "dependencies": {

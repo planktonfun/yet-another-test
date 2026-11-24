@@ -5,53 +5,15 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPONENT_MASK, type Entity } from './types.ts';
-import { serializeEntitiesToBinary, deserializeEntitiesFromBinary } from './binarySerializer.ts';
-import { projectMana, projectRemainingCooldown, canCastSpell, projectCraftingProgress, projectState } from './projector.ts';
-import { SPELLS } from '../domain/spells.ts';
-import { encodeCommand, decodeCommand, encodeEvent, decodeEvent } from '../protocol/protobufCodec.ts';
-
-/**
- * The farm realm starts with only the farmer template, so the engine's spell and combat
- * systems are exercised with the sandbox's original fixtures: a spellcaster (id 1), Knight
- * Roland (id 2), the training dummy (id 10) and the goblin scout (id 11).
- */
-async function combatServer() {
-  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
-  const server = new StatelessServerEngine();
-  const caster = server.initialEntities[0];
-  caster.mask |= COMPONENT_MASK.HEALTH | COMPONENT_MASK.SPELLBOOK;
-  caster.health = { current: 100, max: 100 };
-  caster.spellbook = {
-    knownSpells: ['fireball', 'frostnova', 'blink', 'restoration', 'meteor'],
-    lastCastTimestamps: {},
-    activeCast: null,
-  };
-  caster.position = { x: 15, y: 12, targetX: 15, targetY: 12, speed: 4.2, moving: false, dir: 'down' };
-  server.registerEntity({
-    id: 2,
-    mask: COMPONENT_MASK.POSITION | COMPONENT_MASK.HEALTH | COMPONENT_MASK.APPEARANCE | COMPONENT_MASK.INVENTORY,
-    position: { x: 17, y: 12, targetX: 17, targetY: 12, speed: 3.5, moving: false, dir: 'left' },
-    health: { current: 100, max: 100 },
-    appearance: { name: 'Knight Roland', classType: 'knight', skinTone: 2, hairStyle: 0, hairColor: 1, outfitColor: 1 },
-    inventory: { maxSlots: 16, slots: [] },
-  });
-  server.registerEntity({
-    id: 10,
-    mask: COMPONENT_MASK.POSITION | COMPONENT_MASK.HEALTH | COMPONENT_MASK.COMBAT,
-    position: { x: 19, y: 10, targetX: 19, targetY: 10, speed: 0, moving: false, dir: 'down' },
-    health: { current: 300, max: 300 },
-    combat: { isEnemy: true, enemyType: 'dummy', lastAttackTimestamp: 0, spawnX: 19, spawnY: 10 },
-  });
-  server.registerEntity({
-    id: 11,
-    mask: COMPONENT_MASK.POSITION | COMPONENT_MASK.HEALTH | COMPONENT_MASK.COMBAT,
-    position: { x: 23, y: 8, targetX: 23, targetY: 8, speed: 2.2, moving: false, dir: 'down' },
-    health: { current: 80, max: 80 },
-    combat: { isEnemy: true, enemyType: 'goblin', lastAttackTimestamp: 0, spawnX: 23, spawnY: 8 },
-  });
-  return server;
-}
+import { COMPONENT_MASK, type Entity } from '../../shared/ecs/types.ts';
+import { serializeEntitiesToBinary, deserializeEntitiesFromBinary } from '../../shared/ecs/binarySerializer.ts';
+import { projectMana, projectRemainingCooldown, projectCraftingProgress, projectState } from '../../shared/ecs/projector.ts';
+import { encodeCommand, decodeCommand, encodeEvent, decodeEvent } from '../../shared/protocol/protobufCodec.ts';
+import { StatelessServerEngine } from '../../server/statelessEngine.ts';
+import { SPELLS } from './domain/spells.ts';
+import { canCastSpell } from './spellValidation.ts';
+import { applySpellImpact } from './rules/spells.ts';
+import { AETHERIA } from './game.ts';
 
 test('ECS Binary Serialization: Round-trips multiple entities with exact precision', () => {
   const entities: Entity[] = [
@@ -234,8 +196,8 @@ test('Pure Timestamp Projector: Death and respawn events update health', () => {
     { eventId: 2, type: 'entity_respawned' as const, entityId: 1, value: 50, timestamp: 2000 },
   ];
 
-  assert.equal(projectState([entity], events.slice(0, 1), 1500).entities.get(1)?.health?.current, 0);
-  assert.equal(projectState([entity], events, 2500).entities.get(1)?.health?.current, 50);
+  assert.equal(projectState(AETHERIA, [entity], events.slice(0, 1), 1500).entities.get(1)?.health?.current, 0);
+  assert.equal(projectState(AETHERIA, [entity], events, 2500).entities.get(1)?.health?.current, 50);
 });
 
 test('Pure Timestamp Projector: Dead entities stop and ignore later movement events', () => {
@@ -253,7 +215,7 @@ test('Pure Timestamp Projector: Dead entities stop and ignore later movement eve
     },
     health: { current: 100, max: 100 },
   };
-  const state = projectState([entity], [
+  const state = projectState(AETHERIA, [entity], [
     { eventId: 1, type: 'entity_died', entityId: 1, timestamp: 1000 },
     {
       eventId: 2,
@@ -275,7 +237,7 @@ test('Pure Timestamp Projector: Dead entities stop and ignore later movement eve
 });
 
 test('Server combat: Attack events precede spell casts and the global cooldown rejects rapid recasts', async () => {
-  const server = await combatServer();
+  const server = new StatelessServerEngine(AETHERIA);
   const result = server.processCommand({
     type: 'cast_spell',
     entityId: 1,
@@ -300,18 +262,30 @@ test('Server combat: Attack events precede spell casts and the global cooldown r
   assert.match(blocked.reason || '', /global cooldown/i);
 });
 
-test('Server combat: Lethal attacks emit death events', async () => {
-  const server = await combatServer();
+test('Server combat: Lethal attacks emit death and health elixirs emit respawn events', async () => {
+  const server = new StatelessServerEngine(AETHERIA);
   const dummy = server.initialEntities.find((entity) => entity.id === 10);
   assert.ok(dummy?.health);
   dummy.health.current = 100;
 
-  server.applySpellImpact(1, 'meteor', 19, 10, Date.now());
+  applySpellImpact(server.authority, 1, 'meteor', 19, 10, Date.now());
   assert.ok(server.eventStore.getAllEvents().some((event) => event.type === 'entity_died' && event.entityId === 10));
+
+  const player = server.initialEntities.find((entity) => entity.id === 1);
+  assert.ok(player?.health);
+  player.health.current = 0;
+  const used = server.processCommand({
+    type: 'use_item',
+    entityId: 1,
+    itemId: 'health_elixir',
+    clientTimestamp: Date.now(),
+  });
+  assert.equal(used.success, true);
+  assert.ok(server.eventStore.getAllEvents().some((event) => event.type === 'entity_respawned' && event.entityId === 1));
 });
 
 test('Server combat: Goblins auto-attack nearby players and dead enemies respawn at spawn', async () => {
-  const server = await combatServer();
+  const server = new StatelessServerEngine(AETHERIA);
   const player = server.initialEntities.find((entity) => entity.id === 1);
   const goblin = server.initialEntities.find((entity) => entity.id === 11);
   assert.ok(player?.position && player.health);
@@ -326,18 +300,18 @@ test('Server combat: Goblins auto-attack nearby players and dead enemies respawn
   goblin.position.moving = false;
 
   const now = Date.now();
-  server.processCombat(now);
+  server.tick(now);
   assert.ok(server.eventStore.getAllEvents().some((event) =>
     event.type === 'attack_started' && event.entityId === 11 && event.targetEntityId === 1
   ));
-  server.processCombat(now + 650);
+  server.tick(now + 650);
   assert.ok(server.eventStore.getAllEvents().some((event) =>
     event.type === 'attack_hit' && event.entityId === 11 && event.targetEntityId === 1
   ));
   assert.equal(server.getCurrentState(now + 650).entities.get(1)?.health?.current, 0);
 
   server.eventStore.append({ type: 'entity_died', entityId: 11 });
-  server.processCombat(now + 5650);
+  server.tick(now + 5650);
   const respawn = server.eventStore.getAllEvents().find((event) =>
     event.type === 'entity_respawned' && event.entityId === 11
   );
@@ -347,7 +321,7 @@ test('Server combat: Goblins auto-attack nearby players and dead enemies respawn
 });
 
 test('Server combat: Players automatically attack nearby enemies', async () => {
-  const server = await combatServer();
+  const server = new StatelessServerEngine(AETHERIA);
   const player = server.initialEntities.find((entity) => entity.id === 1);
   const dummy = server.initialEntities.find((entity) => entity.id === 10);
   const goblin = server.initialEntities.find((entity) => entity.id === 11);
@@ -359,11 +333,11 @@ test('Server combat: Players automatically attack nearby enemies', async () => {
   goblin.position.y = 8;
 
   const now = Date.now();
-  server.processCombat(now);
+  server.tick(now);
   assert.ok(server.eventStore.getAllEvents().some((event) =>
     event.type === 'attack_started' && event.entityId === 1 && event.targetEntityId === 10
   ));
-  server.processCombat(now + 650);
+  server.tick(now + 650);
   assert.ok(server.eventStore.getAllEvents().some((event) =>
     event.type === 'attack_hit' && event.entityId === 1 && event.targetEntityId === 10
   ));
@@ -371,7 +345,7 @@ test('Server combat: Players automatically attack nearby enemies', async () => {
 });
 
 test('Server combat: Completed cast-time spells resolve and deal damage', async () => {
-  const server = await combatServer();
+  const server = new StatelessServerEngine(AETHERIA);
   const result = server.processCommand({
     type: 'cast_spell',
     entityId: 1,
@@ -384,7 +358,7 @@ test('Server combat: Completed cast-time spells resolve and deal damage', async 
 
   const cast = server.eventStore.getAllEvents().find((event) => event.type === 'spell_committed');
   assert.ok(cast?.startedAt);
-  server.processCombat(cast.startedAt + (cast.durationMs ?? 0));
+  server.tick(cast.startedAt + (cast.durationMs ?? 0));
 
   assert.ok(server.eventStore.getAllEvents().some((event) => event.type === 'spell_resolved'));
   assert.ok(server.eventStore.getAllEvents().some((event) => event.type === 'spell_impact' && event.entityId === 10));
@@ -392,7 +366,7 @@ test('Server combat: Completed cast-time spells resolve and deal damage', async 
 });
 
 test('Server combat: Fireball applies three delayed burning damage ticks', async () => {
-  const server = await combatServer();
+  const server = new StatelessServerEngine(AETHERIA);
   const result = server.processCommand({
     type: 'cast_spell',
     entityId: 1,
@@ -406,19 +380,19 @@ test('Server combat: Fireball applies three delayed burning damage ticks', async
   const cast = server.eventStore.getAllEvents().find((event) => event.type === 'spell_committed');
   assert.ok(cast?.startedAt);
   const impactAt = cast.startedAt + (cast.durationMs ?? 0);
-  server.processCombat(impactAt);
+  server.tick(impactAt);
   assert.equal(server.getCurrentState(impactAt).entities.get(10)?.health?.current, 252);
 
-  server.processCombat(impactAt + 1000);
+  server.tick(impactAt + 1000);
   assert.equal(server.getCurrentState(impactAt + 1000).entities.get(10)?.health?.current, 240);
-  server.processCombat(impactAt + 2000);
-  server.processCombat(impactAt + 3000);
+  server.tick(impactAt + 2000);
+  server.tick(impactAt + 3000);
   assert.equal(server.getCurrentState(impactAt + 3000).entities.get(10)?.health?.current, 216);
   assert.equal(server.eventStore.getAllEvents().filter((event) => event.type === 'damage_tick').length, 3);
 });
 
 test('Server combat: Defeated players automatically respawn at their starting position', async () => {
-  const server = await combatServer();
+  const server = new StatelessServerEngine(AETHERIA);
   const player = server.initialEntities.find((entity) => entity.id === 1);
   assert.ok(player?.position);
   const now = Date.now();
@@ -429,16 +403,16 @@ test('Server combat: Defeated players automatically respawn at their starting po
     targetY: 20,
     timestamp: now,
   });
-  server.processCombat(now + 4999);
+  server.tick(now + 4999);
   assert.equal(server.getCurrentState(now + 4999).entities.get(1)?.health?.current, 0);
 
-  server.processCombat(now + 5000);
+  server.tick(now + 5000);
   const state = server.getCurrentState(now + 5000).entities.get(1);
   assert.equal(state?.health?.current, 100);
   assert.equal(state?.position?.x, player.position.x);
   assert.equal(state?.position?.y, player.position.y);
 
-  server.processCombat(now + 6000);
+  server.tick(now + 6000);
   assert.equal(server.eventStore.getAllEvents().filter((event) =>
     event.type === 'entity_respawned' && event.entityId === 1
   ).length, 1);
@@ -470,7 +444,7 @@ test('Pure Timestamp Projector: Crafting output is added only to the crafter inv
       mask: COMPONENT_MASK.INVENTORY | COMPONENT_MASK.CRAFTING,
       inventory: {
         maxSlots: 16,
-        slots: [{ itemId: 'fiber', quantity: 3 }],
+        slots: [{ itemId: 'iron_ore', quantity: 2 }],
       },
       crafting: { activeJob: null },
     },
@@ -479,36 +453,37 @@ test('Pure Timestamp Projector: Crafting output is added only to the crafter inv
       mask: COMPONENT_MASK.INVENTORY | COMPONENT_MASK.CRAFTING,
       inventory: {
         maxSlots: 16,
-        slots: [{ itemId: 'fiber', quantity: 3 }],
+        slots: [{ itemId: 'iron_ore', quantity: 2 }],
       },
       crafting: { activeJob: null },
     },
   ];
   const state = projectState(
+    AETHERIA,
     entities,
     [{
       eventId: 1,
       type: 'craft_committed',
       entityId: 1000,
-      recipeId: 'twine',
+      recipeId: 'iron_ingot',
       batchSize: 1,
       durationPerUnitMs: 1500,
       startedAt: 1000,
-      itemId: 'twine',
+      itemId: 'iron_ingot',
       quantity: 1,
       timestamp: 1000,
     }],
     2500,
   );
 
-  assert.equal(state.entities.get(1000)?.inventory?.slots.find((slot) => slot.itemId === 'twine')?.quantity, 1);
-  assert.equal(state.entities.get(1001)?.inventory?.slots.some((slot) => slot.itemId === 'twine'), false);
-  assert.equal(state.entities.get(1000)?.inventory?.slots.some((slot) => slot.itemId === 'fiber'), false);
-  assert.equal(state.entities.get(1001)?.inventory?.slots.find((slot) => slot.itemId === 'fiber')?.quantity, 3);
+  assert.equal(state.entities.get(1000)?.inventory?.slots.find((slot) => slot.itemId === 'iron_ingot')?.quantity, 1);
+  assert.equal(state.entities.get(1001)?.inventory?.slots.some((slot) => slot.itemId === 'iron_ingot'), false);
+  assert.equal(state.entities.get(1000)?.inventory?.slots.some((slot) => slot.itemId === 'iron_ore'), false);
+  assert.equal(state.entities.get(1001)?.inventory?.slots.find((slot) => slot.itemId === 'iron_ore')?.quantity, 2);
 });
 
 test('MovementSystem: Entity moves smoothly along path without teleporting', async () => {
-  const { updateEntityMovement } = await import('./movementSystem.ts');
+  const { updateEntityMovement } = await import('../../shared/ecs/movementSystem.ts');
   const ent: Entity = {
     id: 1,
     mask: COMPONENT_MASK.POSITION,
@@ -576,7 +551,7 @@ test('Protobuf Codec: Encodes and decodes commands and events with binary integr
 });
 
 test('Commit First, Animate Later: Ghost is placed at final committed state, entity animates smoothly toward it', async () => {
-  const { updateEntityMovement } = await import('./movementSystem.ts');
+  const { updateEntityMovement } = await import('../../shared/ecs/movementSystem.ts');
   const ent: Entity = {
     id: 1,
     mask: COMPONENT_MASK.POSITION,
@@ -615,8 +590,7 @@ test('Commit First, Animate Later: Ghost is placed at final committed state, ent
 });
 
 test('Resource Gathering: Enforces strict proximity range and forbids gathering while moving', async () => {
-  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
-  const server = new StatelessServerEngine();
+  const server = new StatelessServerEngine(AETHERIA);
   const player = server.initialEntities[0];
   const node = server.mapData.resourceNodes[0]; // e.g. iron_ore_1 at (10, 8)
 
@@ -710,17 +684,16 @@ test('LatencyMasks: Scales windup/startup/hitstop with pingMs and advances clean
 });
 
 test('Client SpellValidation: Rejects spell casts during global, individual, and active-cast cooldowns before server ack', async () => {
-  const { StatelessServerEngine } = await import('../../server/statelessEngine.ts');
-  const { validateSpellCommand, computeProjectedSpellState } = await import('../../client/netcode/spellValidation.ts');
+  const { validateSpellCommand, computeProjectedSpellState } = await import('./spellValidation.ts');
 
-  const server = await combatServer();
+  const server = new StatelessServerEngine(AETHERIA);
   const player = server.initialEntities[0];
   const t0 = 1_000_000;
   player.mana!.lastRegenTimestamp = t0;
 
   // 1. Instant spell (`blink`, 0ms cast) triggers global cooldown (500ms) and Blink's own cooldown (5000ms)
-  const pending: import('../protocol/schema.ts').ClientCommand[] = [];
-  const blinkCmd: import('../protocol/schema.ts').ClientCommand = {
+  const pending: import('../../shared/protocol/schema.ts').ClientCommand[] = [];
+  const blinkCmd: import('../../shared/protocol/schema.ts').ClientCommand = {
     type: 'cast_spell',
     entityId: player.id,
     spellId: 'blink',
@@ -752,7 +725,7 @@ test('Client SpellValidation: Rejects spell casts during global, individual, and
   assert.match(blinkCdBlocked.reason || '', /cooldown/i);
 
   // 3. Fireball (1200ms cast time) is allowed at t0 + 600ms, then blocks another spell while actively channeling
-  const fireballCmd: import('../protocol/schema.ts').ClientCommand = {
+  const fireballCmd: import('../../shared/protocol/schema.ts').ClientCommand = {
     type: 'cast_spell',
     entityId: player.id,
     spellId: 'fireball',

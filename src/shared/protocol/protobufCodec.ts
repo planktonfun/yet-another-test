@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { CommandMessage, EventMessage, type ClientCommand, type ServerEvent } from './schema.ts';
+import { buildProtocol, type ClientCommand, type Protocol, type ServerEvent } from './schema.ts';
 
 export interface WireInspectionMetrics {
   wireBytes: number;
@@ -13,47 +13,46 @@ export interface WireInspectionMetrics {
   fieldCount: number;
 }
 
-/**
- * Encodes a ClientCommand into Protobuf binary wire format
- */
-export function encodeCommand(cmd: ClientCommand): Uint8Array {
-  const errMsg = CommandMessage.verify(cmd);
-  if (errMsg) throw new Error(`Protobuf Command verification failed: ${errMsg}`);
-  const message = CommandMessage.create(cmd);
-  return CommandMessage.encode(message).finish();
+/** Binary encoders for one protocol (the core envelope plus a game's extension fields). */
+export interface Codec {
+  encodeCommand(cmd: ClientCommand): Uint8Array;
+  decodeCommand(buffer: Uint8Array): ClientCommand;
+  encodeEvent(evt: ServerEvent): Uint8Array;
+  decodeEvent(buffer: Uint8Array): ServerEvent;
 }
 
-/**
- * Decodes Protobuf binary wire format into ClientCommand
- */
-export function decodeCommand(buffer: Uint8Array): ClientCommand {
-  const decoded = CommandMessage.decode(buffer);
-  return CommandMessage.toObject(decoded, {
-    defaults: true,
-    longs: Number,
-  }) as ClientCommand;
+export function createCodec(protocol: Protocol = buildProtocol()): Codec {
+  const { CommandMessage, EventMessage } = protocol;
+  return {
+    /** Encodes a ClientCommand into Protobuf binary wire format */
+    encodeCommand(cmd) {
+      const errMsg = CommandMessage.verify(cmd);
+      if (errMsg) throw new Error(`Protobuf Command verification failed: ${errMsg}`);
+      const message = CommandMessage.create(cmd);
+      return CommandMessage.encode(message).finish();
+    },
+    /** Decodes Protobuf binary wire format into ClientCommand */
+    decodeCommand(buffer) {
+      const decoded = CommandMessage.decode(buffer);
+      return CommandMessage.toObject(decoded, { defaults: true, longs: Number }) as ClientCommand;
+    },
+    /** Encodes a ServerEvent into Protobuf binary wire format */
+    encodeEvent(evt) {
+      const errMsg = EventMessage.verify(evt);
+      if (errMsg) throw new Error(`Protobuf Event verification failed: ${errMsg}`);
+      const message = EventMessage.create(evt);
+      return EventMessage.encode(message).finish();
+    },
+    /** Decodes Protobuf binary wire format into ServerEvent */
+    decodeEvent(buffer) {
+      const decoded = EventMessage.decode(buffer);
+      return EventMessage.toObject(decoded, { defaults: true, longs: Number }) as ServerEvent;
+    },
+  };
 }
 
-/**
- * Encodes a ServerEvent into Protobuf binary wire format
- */
-export function encodeEvent(evt: ServerEvent): Uint8Array {
-  const errMsg = EventMessage.verify(evt);
-  if (errMsg) throw new Error(`Protobuf Event verification failed: ${errMsg}`);
-  const message = EventMessage.create(evt);
-  return EventMessage.encode(message).finish();
-}
-
-/**
- * Decodes Protobuf binary wire format into ServerEvent
- */
-export function decodeEvent(buffer: Uint8Array): ServerEvent {
-  const decoded = EventMessage.decode(buffer);
-  return EventMessage.toObject(decoded, {
-    defaults: true,
-    longs: Number,
-  }) as ServerEvent;
-}
+/** The core codec (no game fields). Games use `game.codec`, which includes their own fields. */
+export const { encodeCommand, decodeCommand, encodeEvent, decodeEvent } = createCodec();
 
 /**
  * Produces byte inspection metrics for the Live Timeline Inspector

@@ -9,10 +9,11 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { StatelessServerEngine } from './statelessEngine.ts';
-import { DAY_LENGTH_MS, REALM_EPOCH, FARM_ACTIONS, cropAge, dayIndex, nextDawn, plotKey, seedsForSale, weatherOf } from '../shared/domain/farming.ts';
-import { encodeEvent, decodeEvent } from '../shared/protocol/protobufCodec.ts';
-import { type ClientCommand } from '../shared/protocol/schema.ts';
+import { StatelessServerEngine } from '../../server/statelessEngine.ts';
+import { SUNPATCH } from './game.ts';
+import { DAY_LENGTH_MS, REALM_EPOCH, FARM_ACTIONS, cropAge, dayIndex, nextDawn, plotKey, seedsForSale, weatherOf } from '../../shared/domain/farming.ts';
+import { encodeEvent, decodeEvent } from '../../shared/protocol/protobufCodec.ts';
+import { type ClientCommand } from '../../shared/protocol/schema.ts';
 
 const FARMER = 1;
 
@@ -35,7 +36,7 @@ function cmd(type: ClientCommand['type'], extra: Partial<ClientCommand> = {}): C
 
 test('Farming: till, plant and water commit timed actions; watered days grow the crop until harvest', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: sunnyMorning() });
-  const server = new StatelessServerEngine();
+  const server = new StatelessServerEngine(SUNPATCH);
   farmerAt(server, 6, 9);
   const tile = { targetX: 6, targetY: 10 };
 
@@ -49,7 +50,7 @@ test('Farming: till, plant and water commit timed actions; watered days grow the
   assert.equal(swinging?.activeAction?.kind, 'till');
 
   t.mock.timers.tick(FARM_ACTIONS.till.durationMs + 10);
-  assert.equal(server.getCurrentState().plots.get(plotKey(6, 10))?.tilled, true);
+  assert.equal(server.getCurrentState().world.plots.get(plotKey(6, 10))?.tilled, true);
   assert.match(server.processCommand(cmd('till', tile)).reason || '', /already tilled/i);
 
   assert.equal(server.processCommand(cmd('plant', { ...tile, itemId: 'turnip_seed' })).success, true);
@@ -59,7 +60,7 @@ test('Farming: till, plant and water commit timed actions; watered days grow the
   assert.match(server.processCommand(cmd('water', tile)).reason || '', /already watered/i);
 
   const state = server.getCurrentState();
-  const plot = state.plots.get(plotKey(6, 10))!;
+  const plot = state.world.plots.get(plotKey(6, 10))!;
   assert.equal(plot.crop?.cropId, 'turnip');
   assert.equal(state.entities.get(FARMER)?.inventory?.slots.find((s) => s.itemId === 'turnip_seed')?.quantity, 9);
   assert.equal(cropAge(plot, Date.now()), 0);
@@ -72,20 +73,20 @@ test('Farming: till, plant and water commit timed actions; watered days grow the
       assert.equal(server.processCommand(cmd('water', tile)).success, true);
       t.mock.timers.tick(FARM_ACTIONS.water.durationMs + 10);
     }
-    assert.equal(cropAge(server.getCurrentState().plots.get(plotKey(6, 10))!, Date.now()), day);
+    assert.equal(cropAge(server.getCurrentState().world.plots.get(plotKey(6, 10))!, Date.now()), day);
   }
   const harvest = server.processCommand(cmd('harvest', tile));
   assert.equal(harvest.success, true, harvest.reason);
   t.mock.timers.tick(FARM_ACTIONS.harvest.durationMs + 10);
   const after = server.getCurrentState();
   assert.equal(after.entities.get(FARMER)?.inventory?.slots.find((s) => s.itemId === 'turnip')?.quantity, 1);
-  assert.equal(after.plots.get(plotKey(6, 10))?.crop, null);
-  assert.equal(after.plots.get(plotKey(6, 10))?.tilled, true);
+  assert.equal(after.world.plots.get(plotKey(6, 10))?.crop, null);
+  assert.equal(after.world.plots.get(plotKey(6, 10))?.tilled, true);
 });
 
 test('Farming: actions need reach, energy and seeds; buildings and paths cannot be tilled', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: sunnyMorning() });
-  const server = new StatelessServerEngine();
+  const server = new StatelessServerEngine(SUNPATCH);
   farmerAt(server, 6, 9);
   assert.match(server.processCommand(cmd('till', { targetX: 6, targetY: 13 })).reason || '', /too far/i);
   assert.match(server.processCommand(cmd('till', { targetX: 6, targetY: 8 })).reason || '', /cannot be tilled/i);
@@ -98,7 +99,7 @@ test('Farming: actions need reach, energy and seeds; buildings and paths cannot 
 test('Market: Juniper sells the season’s seeds by day; shipped goods pay at the next dawn', (t) => {
   const morning = sunnyMorning();
   t.mock.timers.enable({ apis: ['Date'], now: morning });
-  const server = new StatelessServerEngine();
+  const server = new StatelessServerEngine(SUNPATCH);
   const stall = server.mapData.workstations.find((w) => w.type === 'market_stall')!;
   const bin = server.mapData.workstations.find((w) => w.type === 'shipping_bin')!;
   const gold = () => server.getCurrentState().entities.get(FARMER)?.inventory?.slots.find((s) => s.itemId === 'gold')?.quantity ?? 0;
@@ -131,8 +132,8 @@ test('Market: Juniper sells the season’s seeds by day; shipped goods pay at th
 
 test('Realm replication: another client folds the same committed events into the same farm and sees the swing', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: sunnyMorning() });
-  const leader = new StatelessServerEngine();
-  const follower = new StatelessServerEngine();
+  const leader = new StatelessServerEngine(SUNPATCH);
+  const follower = new StatelessServerEngine(SUNPATCH);
   farmerAt(leader, 6, 9);
   farmerAt(follower, 6, 9);
   // events travel over the wire as Protocol Buffers, exactly as MultiTabNetwork sends them
@@ -149,6 +150,6 @@ test('Realm replication: another client folds the same committed events into the
 
   const a = leader.getCurrentState();
   const b = follower.getCurrentState();
-  assert.deepEqual([...b.plots.values()], [...a.plots.values()]);
+  assert.deepEqual([...b.world.plots.values()], [...a.world.plots.values()]);
   assert.deepEqual(b.entities.get(FARMER)?.inventory, a.entities.get(FARMER)?.inventory);
 });

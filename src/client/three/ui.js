@@ -10,8 +10,9 @@ import { icon } from './icons.js';
 import { CROPS, ITEMS, SEASONS, TOOLS, RECIPE_LIST, MERCHANT_LINES } from './palette.js';
 import { el, formatGold, formatClock } from './util.js';
 import { GAME_CONFIG } from '../../config/game.config.ts';
+
+const VOICE_PROXIMITY_RADIUS = GAME_CONFIG.voice.proximityRadius;
 import { seedPrice, isShippable, SEASON_NAMES } from '../../shared/domain/farming.ts';
-import { VOICE_PROXIMITY_RADIUS } from '../../shared/domain/voice.ts';
 
 const TOOL_ICON = { hoe: 'hoe', can: 'can', axe: 'axe', pick: 'pick', seeds: 'seeds' };
 const W_ICON = { sun: 'sun', rain: 'rain', snow: 'snow' };

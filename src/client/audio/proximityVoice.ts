@@ -5,8 +5,8 @@
 
 import { type MediaConnection, type Peer } from 'peerjs';
 import { type MultiTabNetwork } from '../netcode/multiTabNetwork.ts';
-import { GAME_CONFIG } from '../../config/game.config.ts';
-import { voiceGainForDistance, voicePanForOffset } from '../../shared/domain/voice.ts';
+import { type VoiceConfig } from '../../shared/game/types.ts';
+import { voiceGainForDistance, voicePanForOffset } from '../../shared/voice.ts';
 
 type Point = { x: number; y: number };
 
@@ -62,7 +62,13 @@ export class ProximityVoice {
   /** Distance-based volume for every voice peer (by PeerJS id), connected or not. */
   private readonly volumeByPeerId = new Map<string, number>();
 
-  constructor(private readonly network: MultiTabNetwork) {
+  private readonly network: MultiTabNetwork;
+  /** The game's `config.voice`: radii and panning. */
+  private readonly voice: VoiceConfig;
+
+  constructor(network: MultiTabNetwork, voice: VoiceConfig) {
+    this.network = network;
+    this.voice = voice;
     network.onPeerOpen = (peer) => this.attachPeer(peer);
     const current = network.activePeer;
     if (current) this.attachPeer(current);
@@ -159,8 +165,9 @@ export class ProximityVoice {
       if (!peer.peerId || !peer.voiceEnabled) continue;
       const speakerPos = positionOf(peer.entityId);
       if (!listener || !speakerPos) continue;
-      this.volumeByPeerId.set(peer.peerId, voiceGainForDistance(Math.hypot(speakerPos.x - listener.x, speakerPos.y - listener.y)));
-      panByPeerId.set(peer.peerId, GAME_CONFIG.voice.spatialPanning ? voicePanForOffset(speakerPos, listener) : 0);
+      const distance = Math.hypot(speakerPos.x - listener.x, speakerPos.y - listener.y);
+      this.volumeByPeerId.set(peer.peerId, voiceGainForDistance(distance, this.voice.proximityRadius, this.voice.fullVolumeRadius));
+      panByPeerId.set(peer.peerId, this.voice.spatialPanning ? voicePanForOffset(speakerPos, listener, this.voice.proximityRadius) : 0);
     }
 
     const now = this.audioCtx?.currentTime ?? 0;

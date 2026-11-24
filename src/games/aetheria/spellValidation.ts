@@ -3,10 +3,44 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { SPELLS } from '../../shared/domain/spells.ts';
-import { canCastSpell, projectMana } from '../../shared/ecs/projector.ts';
+import { GLOBAL_SPELL_COOLDOWN_MS, SPELLS } from './domain/spells.ts';
+import { projectMana, projectRemainingCooldown } from '../../shared/game/helpers.ts';
 import { type Entity } from '../../shared/ecs/types.ts';
 import { type ClientCommand } from '../../shared/protocol/schema.ts';
+
+/**
+ * Checks if spell is off cooldown and caster has sufficient mana
+ */
+export function canCastSpell(
+  spellId: string,
+  spellbook: { lastCastTimestamps: Record<string, number>; lastGlobalCastTimestamp?: number; activeCast: any },
+  mana: { current: number; max: number; regenRatePerSec: number; lastRegenTimestamp: number },
+  now: number
+): { canCast: boolean; reason?: string } {
+  const def = SPELLS[spellId];
+  if (!def) return { canCast: false, reason: 'Unknown spell' };
+
+  if (spellbook.activeCast) {
+    return { canCast: false, reason: 'Already casting a spell' };
+  }
+
+  const remainingGlobalCd = projectRemainingCooldown(spellbook.lastGlobalCastTimestamp, GLOBAL_SPELL_COOLDOWN_MS, now);
+  if (remainingGlobalCd > 0) {
+    return { canCast: false, reason: `Global cooldown (${(remainingGlobalCd / 1000).toFixed(1)}s)` };
+  }
+
+  const remainingCd = projectRemainingCooldown(spellbook.lastCastTimestamps[spellId], def.cooldownMs, now);
+  if (remainingCd > 0) {
+    return { canCast: false, reason: `Spell on cooldown (${(remainingCd / 1000).toFixed(1)}s)` };
+  }
+
+  const currentMana = projectMana(mana, now);
+  if (currentMana < def.manaCost) {
+    return { canCast: false, reason: `Insufficient aether mana (${Math.floor(currentMana)}/${def.manaCost})` };
+  }
+
+  return { canCast: true };
+}
 
 /**
  * Computes effective spellbook cooldowns, active cast, and mana by folding
