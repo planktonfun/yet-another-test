@@ -30,7 +30,7 @@ import {
   type ServerEvent,
 } from '../src/index.ts';
 import { StatelessServerEngine } from '../src/server.ts';
-import { MultiTabNetwork } from '../src/client.ts';
+import { MultiTabNetwork, PredictionEngine } from '../src/client.ts';
 import { LAMP_MS, TEST_CONFIG, TEST_GAME, testPlayer, type LampEvent, type TestMap, type TestWorld } from './fixtures/testGame.ts';
 
 const cmd = (c: Partial<ClientCommand> & { type: string }): ClientCommand => ({ entityId: 1, clientTimestamp: Date.now(), ...c });
@@ -252,4 +252,58 @@ test('channel(): messages between players reach subscribers with the sender the 
   assert.equal(net.roomId, 'test-realm', 'everyone lands in the game\'s default realm');
   assert.equal(net.localClass, 'tester');
   net.destroy();
+});
+
+test('without a host, the member who joined first leads; a newcomer never takes over', () => {
+  const net = new MultiTabNetwork({ netcode: TEST_CONFIG.netcode, codec: TEST_GAME.codec });
+  const peer = (tabId: string, entityId: number, joinedAt?: number, isHost?: boolean) => {
+    net.peers.set(tabId, { tabId, entityId, name: tabId, classType: 'tester', lastSeen: Date.now(), joinedAt, isHost });
+    return net.peers.get(tabId)!;
+  };
+  assert.equal(net.isLeader, true, 'alone, you lead');
+  // an older member leads even with a higher entity id
+  const veteran = peer('tab_old', 65000, net.joinedAt - 60_000);
+  assert.equal(net.isLeader, false);
+  assert.equal(net.isAuthority(veteran), true);
+  // a newcomer with a lower entity id does not take over
+  const newcomer = peer('tab_new', 1000, net.joinedAt + 60_000);
+  assert.equal(net.isAuthority(newcomer), false);
+  assert.equal(net.isAuthority(veteran), true);
+  // a PeerJS host always leads
+  newcomer.isHost = true;
+  assert.equal(net.isAuthority(newcomer), true);
+  assert.equal(net.isAuthority(veteran), false);
+  assert.equal(net.isLeader, false);
+  // peers that don't send joinedAt fall back to the lowest entity id
+  net.peers.clear();
+  const legacy = peer('tab_legacy', 1000);
+  assert.equal(net.isAuthority(legacy), net.localEntityId >= 1000);
+  net.destroy();
+});
+
+test('a late joiner reaches the leader\'s exact state from the sync snapshot', async () => {
+  const leader = new PredictionEngine(new StatelessServerEngine(TEST_GAME));
+  const me = leader.localPlayerId;
+  assert.equal(leader.server.processCommand(cmd({ type: 'gather', entityId: me, nodeId: 'tree_1' })).success, true);
+  assert.equal(leader.server.processCommand(cmd({ type: 'light', entityId: me, targetX: 3, targetY: 3 })).success, true);
+  await new Promise((resolve) => setTimeout(resolve, 1300)); // the gathering finishes: the leader's state holds the yield
+  const later = Date.now() + 2000;
+
+  let snapshot: { entities: Entity[]; events: ServerEvent[]; nodes: unknown } | null = null;
+  leader.multiTab.sendSyncSnapshot = (_target, entities, events, nodes) => {
+    snapshot = { entities: JSON.parse(JSON.stringify(entities)), events, nodes };
+  };
+  leader.multiTab.onSyncRequest!('tab_joiner');
+  assert.ok(snapshot, 'the leader answered the sync request');
+
+  const joiner = new PredictionEngine(new StatelessServerEngine(TEST_GAME));
+  const snap = snapshot as unknown as { entities: Entity[]; events: ServerEvent[]; nodes: Array<{ id: string; lastHarvestTimestamp: number; nextRespawnTimestamp: number }> };
+  joiner.multiTab.onSyncSnapshot!(snap.entities, snap.events, snap.nodes);
+  const a = leader.server.getCurrentState(later);
+  const b = joiner.server.getCurrentState(later);
+  assert.deepEqual(b.entities.get(me)?.inventory, a.entities.get(me)?.inventory, 'no event is applied twice');
+  assert.deepEqual([...b.world.lamps], [...a.world.lamps]);
+  assert.deepEqual(joiner.localEntities.get(me)?.position, joiner.server.getCurrentState(Date.now()).entities.get(me)?.position, 'live entities start from the projection');
+  leader.multiTab.destroy();
+  joiner.multiTab.destroy();
 });

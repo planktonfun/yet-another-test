@@ -37,18 +37,20 @@ export interface MultiTabPeer {
   classType: string;
   lastSeen: number;
   isHost?: boolean;
+  /** When this player joined the realm (their clock). Without a host, the earliest member leads. */
+  joinedAt?: number;
   /** Whether this player has joined proximity voice. */
   voiceEnabled?: boolean;
 }
 
 export type MultiTabMessage =
-  | { type: 'hello'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; isHost?: boolean; voiceEnabled?: boolean }
-  | { type: 'heartbeat'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; isHost?: boolean; voiceEnabled?: boolean }
+  | { type: 'hello'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; joinedAt?: number; isHost?: boolean; voiceEnabled?: boolean }
+  | { type: 'heartbeat'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; joinedAt?: number; isHost?: boolean; voiceEnabled?: boolean }
   | { type: 'goodbye'; msgId: string; tabId: string; entityId: number }
-  | { type: 'binary_command'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; requestId: string; binary: Uint8Array | number[] }
+  | { type: 'binary_command'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; joinedAt?: number; requestId: string; binary: Uint8Array | number[] }
   | { type: 'command_rejected'; msgId: string; tabId: string; targetTabId: string; requestId: string; reason: string }
-  | { type: 'binary_event'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; binary: Uint8Array | number[] }
-  | { type: 'sync_request'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType'] }
+  | { type: 'binary_event'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; joinedAt?: number; binary: Uint8Array | number[] }
+  | { type: 'sync_request'; msgId: string; tabId: string; peerId?: string; entityId: number; name: string; classType: MultiTabPeer['classType']; joinedAt?: number; }
   | {
       type: 'sync_snapshot';
       msgId: string;
@@ -86,6 +88,8 @@ export class MultiTabNetwork {
   private readonly channelHandlers = new Map<string, Set<ChannelHandler>>();
 
   public tabId: string;
+  /** When this tab joined the realm. */
+  public readonly joinedAt: number;
   public peerId: string = '';
   public roomId: string;
   public localEntityId: number;
@@ -119,6 +123,7 @@ export class MultiTabNetwork {
   private beforeUnloadHandler: (() => void) | null = null;
 
   constructor(options: NetworkOptions) {
+    this.joinedAt = Date.now();
     this.netcode = options.netcode;
     this.codec = options.codec ?? createCodec();
     this.tabId = `tab_${this.randomHex(10)}`;
@@ -162,6 +167,7 @@ export class MultiTabNetwork {
           entityId: this.localEntityId,
           name: this.localName,
           classType: this.localClass,
+          joinedAt: this.joinedAt,
           isHost: this.isHost,
           voiceEnabled: this.localVoiceEnabled,
         });
@@ -202,11 +208,26 @@ export class MultiTabNetwork {
 
   public get isLeader(): boolean {
     if (this.isHost) return true;
-    const hasKnownHost = Array.from(this.peers.values()).some((p) => p.isHost);
-    if (hasKnownHost) return false;
-    // Fallback if host disconnected: lowest entity ID among active peers
-    const minId = Math.min(this.localEntityId, ...Array.from(this.peers.values(), (p) => p.entityId));
-    return this.localEntityId <= minId;
+    const peers = Array.from(this.peers.values());
+    if (peers.some((p) => p.isHost)) return false;
+    // No host (it left, or PeerJS is unreachable): the member who joined first leads, so a
+    // newcomer never takes over a realm whose history it hasn't synced. Ties: lowest entity id.
+    const me = { joinedAt: this.joinedAt, entityId: this.localEntityId };
+    return peers.every((p) => MultiTabNetwork.ranksBefore(me, p));
+  }
+
+  /** Whether `peer` is the realm's authority, by the same rule as `isLeader`. */
+  public isAuthority(peer: MultiTabPeer): boolean {
+    const peers = Array.from(this.peers.values());
+    if (peers.some((p) => p.isHost)) return !!peer.isHost;
+    const me = { joinedAt: this.joinedAt, entityId: this.localEntityId };
+    return MultiTabNetwork.ranksBefore(peer, me) && peers.every((p) => p === peer || MultiTabNetwork.ranksBefore(peer, p));
+  }
+
+  /** Leadership order without a host: earlier joinedAt first; peers that don't send it fall back to entity id. */
+  private static ranksBefore(a: { joinedAt?: number; entityId: number }, b: { joinedAt?: number; entityId: number }): boolean {
+    if (a.joinedAt !== undefined && b.joinedAt !== undefined && a.joinedAt !== b.joinedAt) return a.joinedAt < b.joinedAt;
+    return a.entityId <= b.entityId;
   }
 
   private randomEntityId(usedIds: Set<number>): number {
@@ -278,6 +299,7 @@ export class MultiTabNetwork {
       entityId: this.localEntityId,
       name: this.localName,
       classType: this.localClass,
+      joinedAt: this.joinedAt,
       isHost: this.isHost,
     };
   }
@@ -350,6 +372,7 @@ export class MultiTabNetwork {
       entityId: this.localEntityId,
       name: this.localName,
       classType: this.localClass,
+      joinedAt: this.joinedAt,
       isHost: this.isHost,
       voiceEnabled: enabled,
     });
@@ -428,6 +451,7 @@ export class MultiTabNetwork {
         entityId: this.localEntityId,
         name: this.localName,
         classType: this.localClass,
+        joinedAt: this.joinedAt,
         isHost: this.isHost,
         voiceEnabled: this.localVoiceEnabled,
       });
@@ -442,6 +466,7 @@ export class MultiTabNetwork {
           entityId: this.localEntityId,
           name: this.localName,
           classType: this.localClass,
+          joinedAt: this.joinedAt,
         });
         this.sendDirect(conn, syncReq);
       }
@@ -571,6 +596,7 @@ export class MultiTabNetwork {
       entityId: this.localEntityId,
       name: this.localName,
       classType: this.localClass,
+      joinedAt: this.joinedAt,
       isHost: this.isHost,
       voiceEnabled: this.localVoiceEnabled,
     });
@@ -604,6 +630,7 @@ export class MultiTabNetwork {
       entityId: this.localEntityId,
       name: this.localName,
       classType: this.localClass,
+      joinedAt: this.joinedAt,
     });
     this.broadcastEverywhere(message);
   }
@@ -618,6 +645,7 @@ export class MultiTabNetwork {
         entityId: this.localEntityId,
         name: this.localName,
         classType: this.localClass,
+        joinedAt: this.joinedAt,
         requestId,
         binary,
       });
@@ -648,6 +676,7 @@ export class MultiTabNetwork {
         entityId: this.localEntityId,
         name: this.localName,
         classType: this.localClass,
+        joinedAt: this.joinedAt,
         binary,
       });
       this.broadcastEverywhere(message);
@@ -765,20 +794,7 @@ export class MultiTabNetwork {
       case 'hello': {
         const isNewPeer = !this.peers.has(msg.tabId);
         this.upsertPeer(msg, transport);
-        if (isNewPeer) {
-          const reply = this.createMessage<MultiTabMessage>({
-            type: 'hello',
-            tabId: this.tabId,
-            peerId: this.peerId,
-            entityId: this.localEntityId,
-            name: this.localName,
-            classType: this.localClass,
-            isHost: this.isHost,
-            voiceEnabled: this.localVoiceEnabled,
-          });
-          if (transport === 'local') this.broadcast(reply);
-          else this.broadcastP2P(reply);
-        }
+        if (isNewPeer) this.replyHello(transport);
         break;
       }
 
@@ -823,7 +839,10 @@ export class MultiTabNetwork {
       }
 
       case 'sync_request': {
+        const isNewPeer = !this.peers.has(msg.tabId);
         const peer = this.upsertPeer(msg, transport);
+        // introduce ourselves to a newcomer, so it knows the realm (and its leader) right away
+        if (isNewPeer) this.replyHello(transport);
         if (this.isLeader) {
           this.onSyncRequest?.(peer.tabId);
         }
@@ -885,6 +904,22 @@ export class MultiTabNetwork {
     }
   }
 
+  private replyHello(transport: 'local' | 'internet') {
+    const reply = this.createMessage<MultiTabMessage>({
+      type: 'hello',
+      tabId: this.tabId,
+      peerId: this.peerId,
+      entityId: this.localEntityId,
+      name: this.localName,
+      classType: this.localClass,
+      joinedAt: this.joinedAt,
+      isHost: this.isHost,
+      voiceEnabled: this.localVoiceEnabled,
+    });
+    if (transport === 'local') this.broadcast(reply);
+    else this.broadcastP2P(reply);
+  }
+
   private commitBot(entity: Entity) {
     if (!this.bots.has(entity.id)) {
       this.bots.set(entity.id, entity);
@@ -900,7 +935,7 @@ export class MultiTabNetwork {
   }
 
   private upsertPeer(
-    peerInfo: Pick<MultiTabPeer, 'tabId' | 'entityId' | 'name' | 'classType'> & { peerId?: string; isHost?: boolean; voiceEnabled?: boolean },
+    peerInfo: Pick<MultiTabPeer, 'tabId' | 'entityId' | 'name' | 'classType'> & { peerId?: string; isHost?: boolean; voiceEnabled?: boolean; joinedAt?: number },
     _transport: 'local' | 'internet'
   ): MultiTabPeer {
     const existing = this.peers.get(peerInfo.tabId);
@@ -910,6 +945,7 @@ export class MultiTabNetwork {
       existing.classType = peerInfo.classType;
       existing.peerId = peerInfo.peerId || existing.peerId;
       existing.isHost = peerInfo.isHost ?? existing.isHost;
+      if (peerInfo.joinedAt !== undefined) existing.joinedAt = peerInfo.joinedAt;
       if ('voiceEnabled' in peerInfo) existing.voiceEnabled = !!peerInfo.voiceEnabled;
       existing.lastSeen = Date.now();
       return existing;
@@ -922,6 +958,7 @@ export class MultiTabNetwork {
       name: peerInfo.name,
       classType: peerInfo.classType,
       isHost: peerInfo.isHost,
+      joinedAt: peerInfo.joinedAt,
       voiceEnabled: 'voiceEnabled' in peerInfo ? !!peerInfo.voiceEnabled : undefined,
       lastSeen: Date.now(),
     };

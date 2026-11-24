@@ -102,11 +102,8 @@ export class PredictionEngine<W = any, M extends RealmMap = any> {
     };
 
     this.multiTab.onRemoteEvent = (evt, peer) => {
-      const hasHost = Array.from(this.multiTab.peers.values()).some((p) => p.isHost);
-      const isAuthority = hasHost
-        ? peer.isHost
-        : peer.entityId <= Math.min(this.localPlayerId, ...Array.from(this.multiTab.peers.values(), (c) => c.entityId));
-      if (!isAuthority) return;
+      // only the realm's authority commits events
+      if (!this.multiTab.isAuthority(peer)) return;
       if (this.server.eventStore.import(evt)) this.handleServerEvent(evt);
     };
 
@@ -138,7 +135,9 @@ export class PredictionEngine<W = any, M extends RealmMap = any> {
     this.multiTab.onSyncRequest = (requesterTabId) => {
       if (this.multiTab.isLeader) {
         const state = this.server.getCurrentState(Date.now());
-        const entities = Array.from(state.entities.values());
+        // the realm's base entities + its whole history: the newcomer projects them exactly as we do
+        // (projected entities plus the history would apply every event twice)
+        const entities = this.server.initialEntities;
         const events = this.server.eventStore.getAllEvents();
         const resourceNodes = Array.from(state.resourceNodes.entries()).map(([id, s]) => ({
           id,
@@ -159,6 +158,13 @@ export class PredictionEngine<W = any, M extends RealmMap = any> {
       }
       for (const event of this.server.eventStore.importMany(events)) {
         this.handleServerEvent(event);
+      }
+      // live entities start from the realm's projection (not from a replay of their history)
+      const projected = this.server.getCurrentState(Date.now());
+      for (const entity of entities) {
+        if (entity.id === this.localPlayerId) continue;
+        const current = projected.entities.get(entity.id);
+        if (current) this.localEntities.set(entity.id, clone(current));
       }
       if (resourceNodes) {
         for (const rn of resourceNodes) {
