@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Tests (engine, games, architecture guards)
+        run: npm test
+      - name: Build every game
+        run: npm run build
+      - name: Astrocade build
+        run: node scripts/build-astrocade.mjs games/sunpatch-acres
+      - name: Install a browser for the realm check
+        run: |
+          npm i --no-save playwright@1
+          npx playwright install --with-deps chromium
+      - name: Realm check — every game
+        run: |
+          for game in games/*/; do
+            npm run realm-check -- "${game%/}"
+          done

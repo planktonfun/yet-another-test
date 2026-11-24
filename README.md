@@ -1,59 +1,70 @@
-# Micro MMORPG Template
+# micro-mmo — a multiplayer engine and the games built on it
 
-A plug-and-play retro pixel MMORPG you can make your own in minutes. Built with **commit-first event sourcing**, **optimistic client prediction**, **Protocol Buffers** netcode, and an **ECS with binary state serialization** — all rendered on a `<canvas>` with zero image assets and Web Audio synth SFX.
+This repo is the reference for multiplayer in every game made with it:
 
-> Ships with a fully playable reference game, *Aetheria: Micro MMORPG Sandbox*. Run it, then re-skin it as your own.
+- **`packages/engine`** — `micro-mmo-engine`, the engine: one shared realm per game (everyone joins
+  automatically), an authority that commits timestamped events, a pure projection every client runs,
+  client prediction with rollback, Protocol Buffers on the wire, a PeerJS mesh + BroadcastChannel
+  transport, and proximity voice.
+- **`games/`** — games built on it:
+  - `games/aetheria` — Aetheria, the example micro-MMORPG (React + canvas): spells, combat, forge, trade.
+  - `games/sunpatch-acres` — Sunpatch Acres, a co-op three.js farm (also published to Astrocade).
+
+> **Making a game? Read [AGENTS.md](AGENTS.md) and [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) first.**
+> A game is a `defineGame({...})` definition plus a client. It never contains networking, never
+> edits the engine, and never replaces another game. The tests and the realm check enforce this.
 
 ## Quick start
 
-**Prerequisites:** Node.js 18+
+Node.js 18+ (22 recommended).
 
 ```sh
-npm install        # add --legacy-peer-deps if your npm is strict about peers
-npm run dev        # → http://localhost:3000
+npm install
+npm run dev            # Aetheria      → http://localhost:3000
+npm run dev:sunpatch   # Sunpatch Acres → http://localhost:3000
 ```
 
-Walk with WASD / click, cast with 1–5, gather with E, forge/inventory/trader panels in the HUD. Press V (or the VOICE button) to join **proximity voice chat**: you hear other players louder the closer their character is, panned left/right, and not at all beyond `GAME_CONFIG.voice.proximityRadius` tiles. Voice needs a microphone, P2P online, and HTTPS (or localhost).
+Open a second tab: it joins the same realm. `?room=<name>` joins a private realm, `?autostart=1`
+skips the title screen.
 
-## Make it yours
+## Make a new game
 
 ```sh
-npm run setup      # interactive: name, title, realm, colors, rooms → rewrites config files
+npm run new-game -- my-game          # games/my-game, already wired to the engine
+npx vite games/my-game --port 3000
+npm run realm-check -- games/my-game
 ```
 
-Then edit gameplay data in `src/shared/domain/` — map, spells, items, recipes. See **[TEMPLATE_GUIDE.md](TEMPLATE_GUIDE.md)** for the full customization walkthrough.
-
-## Production
-
-```sh
-npm run build
-npm start          # serves dist/ + WebSocket relay on $PORT (default 3000)
-```
-
-Deployments must run the Node process and allow WebSocket upgrades at `/realtime` (use HTTPS/WSS). Static-only hosting works for solo play but not the multiplayer relay.
-
-## Scripts
+## Commands
 
 | Command | What it does |
-| --- | --- |
-| `npm run dev` | Vite dev server + online relay on :3000 |
-| `npm run build` | Production client build → `dist/` |
-| `npm start` | Production server (static + WS relay) |
-| `npm run setup` | Interactive template customization |
-| `npm run typecheck` / `lint` | `tsc --noEmit` |
-| `npm test` | Node test runner (ECS, projector, relay) |
+|---|---|
+| `npm run dev` / `dev:sunpatch` | Dev server for a game (Vite + the WebSocket relay) |
+| `npm run build` / `build:aetheria` / `build:sunpatch` | Production builds → `dist/<game>/` |
+| `npm start` / `start:sunpatch` | Production server: `dist/<game>` + the relay (`PORT`, default 3000) |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm test` | Engine tests, every game's tests, and the architecture guards (`tests/architecture.test.ts`) |
+| `npm run realm-check -- games/<slug>` | Three browser pages: one realm, other players see your actions, late joiners in sync |
+| `npm run new-game -- <slug>` | Scaffold a new game in `games/<slug>` |
+| `npm run build:astrocade` | Sunpatch Acres as an Astrocade multi-file game (`node scripts/build-astrocade.mjs games/<slug>` for any game) |
 
-## Architecture
+## Layout
 
-- **Commit-first / event-sourced** — the authoritative engine appends timestamped events to an `EventStore`; UI is a pure projection (`src/shared/ecs/projector.ts`). Zero server-side cooldown/mana timers.
-- **Optimistic prediction** — the client renders immediately and reconciles against server events (`src/client/netcode/predictionEngine.ts`).
-- **Protobuf wire format** — commands/events schema in `src/shared/protocol/schema.ts`, encoded in `protobufCodec.ts`; state snapshots use the ECS binary serializer (`src/shared/ecs/binarySerializer.ts`).
-- **Multiplayer** — local tabs sync over `BroadcastChannel`; remote players via PeerJS WebRTC P2P plus a WebSocket presence/relay at `/realtime` (`src/server/onlineRelay.ts`).
-- **Rendering** — procedural 16×20 sprites + tile renderer (`src/client/canvas/`); no binary assets.
+```
+AGENTS.md, CLAUDE.md     the rules for anyone (or any agent) working here
+docs/MULTIPLAYER.md      guidelines: how a game uses the engine, the life of an action, anti-patterns, platforms
+docs/PROTOCOL.md         the wire protocol: envelopes, leadership, sync, protobuf fields, time
+packages/engine/         micro-mmo-engine (API: packages/engine/README.md)
+games/<slug>/            game.config.ts, game.ts (defineGame), domain/, rules/, client/, tests
+scripts/                 new-game, realm-check, build-astrocade, the per-game Vite config
+tests/                   architecture guards
+```
 
 ## Multiplayer caveats
 
-This is a prototype relay: the WebSocket server relays messages, while the browser elected as realm leader validates commands and publishes events. No accounts, no anti-cheat. Put a real authoritative server in front of it before shipping anything competitive.
+The realm's authority runs in the leader's browser (the PeerJS host, or the earliest member), and
+there are no accounts or anti-cheat. That fits cooperative games; put a real server-side authority in
+front of anything competitive. The realm lives as long as someone is in it.
 
 ## License
 

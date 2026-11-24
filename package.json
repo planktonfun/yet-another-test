@@ -1,7 +1,7 @@
 {
-  "name": "micro-mmorpg-template",
+  "name": "micro-mmo",
   "version": "1.0.0",
-  "description": "Plug-and-play retro pixel MMORPG template: commit-first event sourcing, optimistic prediction, Protobuf netcode, ECS binary sync.",
+  "description": "A multiplayer engine for browser games (packages/engine) and the games built on it (games/*): one shared realm per game, commit-first event sourcing, client prediction, Protocol Buffers netcode.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -9,15 +9,21 @@
     "node": ">=18"
   },
   "scripts": {
-    "setup": "node scripts/setup.mjs",
-    "dev": "vite --port=3000 --host=0.0.0.0",
-    "build": "vite build",
-    "start": "tsx server.ts",
-    "preview": "vite preview --port=3000 --host=0.0.0.0",
-    "clean": "rm -rf dist server.js",
+    "dev": "npm run dev:aetheria",
+    "dev:aetheria": "vite games/aetheria --port=3000 --host=0.0.0.0",
+    "dev:sunpatch": "vite games/sunpatch-acres --port=3000 --host=0.0.0.0",
+    "build": "npm run build:aetheria && npm run build:sunpatch",
+    "build:aetheria": "vite build games/aetheria",
+    "build:sunpatch": "vite build games/sunpatch-acres",
+    "build:astrocade": "node scripts/build-astrocade.mjs games/sunpatch-acres",
+    "start": "tsx server.ts aetheria",
+    "start:sunpatch": "tsx server.ts sunpatch-acres",
+    "clean": "rm -rf dist build",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/shared/domain/map.test.ts src/shared/domain/voice.test.ts src/shared/ecs/ecs.test.ts src/server/onlineRelay.test.ts"
+    "test": "node --experimental-strip-types --test \"packages/**/*.test.ts\" \"games/**/*.test.ts\" \"tests/**/*.test.ts\"",
+    "realm-check": "node scripts/realm-check.mjs",
+    "new-game": "node scripts/new-game.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -30,6 +36,7 @@
     "protobufjs": "^8.8.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "three": "^0.160.0",
     "vite": "^8.3.0",
     "ws": "^8.22.2"
   },
@@ -44,5 +51,8 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
-  }
+  },
+  "workspaces": [
+    "packages/*"
+  ]
 }

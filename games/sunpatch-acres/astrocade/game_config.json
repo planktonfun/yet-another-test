@@ -1,0 +1,39 @@
+{
+  "colors": {
+    "shirt": "#e8574a",
+    "overalls": "#3d6fb6",
+    "hat": "#f0c75e",
+    "roof": "#c8553d"
+  },
+  "layout": {
+    "house": {
+      "x": 4,
+      "z": 3
+    },
+    "bin": {
+      "x": 10,
+      "z": 6
+    },
+    "well": {
+      "x": 11,
+      "z": 10
+    },
+    "stall": {
+      "x": 23,
+      "z": 4
+    },
+    "bench": {
+      "x": 13,
+      "z": 5
+    },
+    "pond": {
+      "x": 7,
+      "z": 25
+    }
+  },
+  "persistent_storage_config": {
+    "leaderboard": {
+      "sort_ascending": false
+    }
+  }
+}

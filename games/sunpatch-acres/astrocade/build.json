@@ -1,0 +1,8 @@
+{
+  "title": "Sunpatch Acres",
+  "entry": "client/app.js",
+  "css": "client/farm.css",
+  "assets": "client/assets.json",
+  "bundle": "src/sunpatch.js",
+  "voice": false
+}
