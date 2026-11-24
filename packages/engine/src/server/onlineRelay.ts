@@ -1,6 +1,10 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * An optional WebSocket relay at /realtime for server-hosted deployments: it relays the realm's
+ * envelopes between connected players and tracks their presence. The browser transport
+ * (MultiTabNetwork: BroadcastChannel + PeerJS) does not depend on it.
  */
 
 import { type Server as HttpServer, type IncomingMessage } from 'node:http';
@@ -10,7 +14,8 @@ type PlayerIdentity = {
   tabId: string;
   entityId: number;
   name: string;
-  classType: 'mage' | 'knight' | 'ranger' | 'artisan';
+  /** The game's player class (any short string; see config.player.classes). */
+  classType: string;
 };
 
 type RelayMessage = {
@@ -30,8 +35,10 @@ const MESSAGE_TYPES = new Set([
   'sync_snapshot',
   'bot_spawn_request',
   'bot_spawn',
+  'peer_directory',
+  'channel',
 ]);
-const CLASS_TYPES = new Set(['mage', 'knight', 'ranger', 'artisan']);
+const MAX_CLASS_LENGTH = 32;
 
 export function attachOnlineRelay(server: HttpServer) {
   const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
@@ -141,7 +148,8 @@ export function attachOnlineRelay(server: HttpServer) {
           typeof message.name !== 'string' ||
           message.name.length > 32 ||
           typeof message.classType !== 'string' ||
-          !CLASS_TYPES.has(message.classType)
+          message.classType.length === 0 ||
+          message.classType.length > MAX_CLASS_LENGTH
         ) {
           socket.close(1008, 'Invalid or duplicate player identity');
           return;

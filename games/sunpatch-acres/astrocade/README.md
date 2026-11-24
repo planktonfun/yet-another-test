@@ -38,7 +38,7 @@ The farm is shown from above. Drag a building (farmhouse, shipping bin, well, st
 pond) to move it; each drop writes `gameConfig.layout`, which the shared map is built from. The
 Farm Look panel tunes the farmer's and the roof's colours.
 
-## How the multiplayer works (the template's netcode, unchanged)
+## How the multiplayer works (micro-mmo-engine)
 
 - **Transport:** `MultiTabNetwork` — PeerJS WebRTC mesh between devices (plus BroadcastChannel
   between tabs). The first farmer becomes the realm's host; leadership moves on if they leave.
@@ -64,22 +64,23 @@ Farm Look panel tunes the farmer's and the roof's colours.
 
 - `index.html` — CSS for the whole UI (720×1280 frame) and the `#game` mount point.
 - `game.js` — `run(mode)` → `new App(mode)`; an in-memory `localStorage` for the sandbox.
-- `src/sunpatch.js` — every module as one ES module; each `// src/...` comment marks a module:
-  - `shared/domain/*` — the farm map (tiles, resource nodes, workstations), crops, items (with
-    energy effects), recipes, the realm calendar and farming rules.
-  - `shared/protocol/*` — the Protocol Buffers schema and codec (farm command / event types added).
-  - `shared/ecs/*` — entity types, the projector (farm plots and actions added), movement, binary
-    snapshots.
-  - `server/statelessEngine.ts`, `server/eventStore.ts` — the realm authority (farm commands added).
-  - `client/netcode/*` — `PredictionEngine` (optimistic farm actions added), `MultiTabNetwork`.
-  - `client/three/*` — the three.js client: `app.js` (the game loop on the PredictionEngine,
-    commands, events → animation and sound), `rigs.js` (every farmer drawn from their entity),
-    `scene.js` (the projection as the renderer's tile grid), `view.js`, `models.js`, `stage.js`,
-    `particles.js`, `ui.js`, `input.js`, `audio.js`, `icons.js`, `editor.js`.
+- `src/sunpatch.js` — the game and the engine as one ES module; each `// games/...` or
+  `// packages/engine/...` comment marks a source module:
+  - `packages/engine/src/*` — micro-mmo-engine: the realm authority, the projection, prediction,
+    the network, the protocol and the built-in movement / gathering / crafting / trading rules.
+  - `games/sunpatch-acres/game.ts` — the farm's `defineGame` definition.
+  - `games/sunpatch-acres/rules/*` — the farm's rules: farming (till / water / plant / harvest),
+    market (shipping bin, seed stall), food.
+  - `games/sunpatch-acres/domain/*` — the farm map, crops, items, recipes, the realm calendar.
+  - `games/sunpatch-acres/client/*` — the three.js client: `app.js` (the game loop on the
+    PredictionEngine, commands, events → animation and sound), `rigs.js` (every farmer drawn from
+    their entity), `scene.js`, `view.js`, `models.js`, `stage.js`, `particles.js`, `ui.js`, `input.js`,
+    `audio.js`, `icons.js`, `editor.js`.
 - `vendor/three.module.min.js` (three.js r160), `vendor/peerjs.min.js` (PeerJS),
   `vendor/protobuf.min.js` (protobufjs).
 
-Source: the template repository (`npm run build:astrocade` regenerates this tree).
+Source: the micro-mmo repository (`node scripts/build-astrocade.mjs games/sunpatch-acres` regenerates
+this tree).
 
 ## Saves
 

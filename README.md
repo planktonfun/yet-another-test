@@ -1,74 +1,70 @@
-# Sunpatch Acres — a co-op farming realm on the Micro MMORPG Template
+# micro-mmo — a multiplayer engine and the games built on it
 
-A cozy three.js farming game that every player shares, built on the Micro MMORPG template: **commit-first event sourcing**, **optimistic client prediction**, **Protocol Buffers** netcode and an **ECS with binary state serialization**. Everyone who opens the game lands in the same realm and sees every other farmer till, water, plant, harvest, chop and mine as it happens.
+This repo is the reference for multiplayer in every game made with it:
 
-> This branch re-skins the template's reference game (*Aetheria*) into *Sunpatch Acres*, following [TEMPLATE_GUIDE.md](TEMPLATE_GUIDE.md): new domain data, farm commands added at the engine's extension points, and a three.js client in place of the 2D canvas client. The netcode transport (`MultiTabNetwork`, `EventStore`) is unchanged.
+- **`packages/engine`** — `micro-mmo-engine`, the engine: one shared realm per game (everyone joins
+  automatically), an authority that commits timestamped events, a pure projection every client runs,
+  client prediction with rollback, Protocol Buffers on the wire, a PeerJS mesh + BroadcastChannel
+  transport, and proximity voice.
+- **`games/`** — games built on it:
+  - `games/aetheria` — Aetheria, the example micro-MMORPG (React + canvas): spells, combat, forge, trade.
+  - `games/sunpatch-acres` — Sunpatch Acres, a co-op three.js farm (also published to Astrocade).
+
+> **Making a game? Read [AGENTS.md](AGENTS.md) and [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) first.**
+> A game is a `defineGame({...})` definition plus a client. It never contains networking, never
+> edits the engine, and never replaces another game. The tests and the realm check enforce this.
 
 ## Quick start
 
-**Prerequisites:** Node.js 18+
+Node.js 18+ (22 recommended).
 
 ```sh
-npm install        # add --legacy-peer-deps if your npm is strict about peers
-npm run dev        # → http://localhost:3000
+npm install
+npm run dev            # Aetheria      → http://localhost:3000
+npm run dev:sunpatch   # Sunpatch Acres → http://localhost:3000
 ```
 
-Walk with WASD / arrows / the thumb-stick or tap a tile, work the tile in front with Space / E or the big button, pick tools with 1–5. Open a second tab (`?slot=b` keeps its settings separate) to farm alongside yourself in the same realm; add `?room=<name>` to start a separate realm.
+Open a second tab: it joins the same realm. `?room=<name>` joins a private realm, `?autostart=1`
+skips the title screen.
 
-Press V (or the microphone button under the clock) to join **proximity voice chat** — the template's `ProximityVoice` over the same PeerJS mesh: you hear other farmers louder the closer they stand, panned left/right, and not at all beyond `GAME_CONFIG.voice.proximityRadius` tiles. Talking farmers get a green ring and a mic on their name tag. Voice needs a microphone, P2P online, and HTTPS (or localhost).
-
-## Make it yours
+## Make a new game
 
 ```sh
-npm run setup      # interactive: name, title, realm, colors, rooms → rewrites config files
+npm run new-game -- my-game          # games/my-game, already wired to the engine
+npx vite games/my-game --port 3000
+npm run realm-check -- games/my-game
 ```
 
-Then edit gameplay data in `src/shared/domain/` — map, spells, items, recipes. See **[TEMPLATE_GUIDE.md](TEMPLATE_GUIDE.md)** for the full customization walkthrough.
-
-## Production
-
-```sh
-npm run build
-npm start          # serves dist/ + WebSocket relay on $PORT (default 3000)
-```
-
-Deployments must run the Node process and allow WebSocket upgrades at `/realtime` (use HTTPS/WSS). Static-only hosting works for solo play but not the multiplayer relay.
-
-## Scripts
+## Commands
 
 | Command | What it does |
-| --- | --- |
-| `npm run dev` | Vite dev server + online relay on :3000 |
-| `npm run build` | Production client build → `dist/` |
-| `npm start` | Production server (static + WS relay) |
-| `npm run setup` | Interactive template customization |
-| `npm run typecheck` / `lint` | `tsc --noEmit` |
-| `npm test` | Node test runner (ECS, projector, relay, farming) |
-| `npm run build:astrocade` | Sunpatch Acres as an Astrocade multi-file game → `build/astrocade/` |
+|---|---|
+| `npm run dev` / `dev:sunpatch` | Dev server for a game (Vite + the WebSocket relay) |
+| `npm run build` / `build:aetheria` / `build:sunpatch` | Production builds → `dist/<game>/` |
+| `npm start` / `start:sunpatch` | Production server: `dist/<game>` + the relay (`PORT`, default 3000) |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm test` | Engine tests, every game's tests, and the architecture guards (`tests/architecture.test.ts`) |
+| `npm run realm-check -- games/<slug>` | Three browser pages: one realm, other players see your actions, late joiners in sync |
+| `npm run new-game -- <slug>` | Scaffold a new game in `games/<slug>` |
+| `npm run build:astrocade` | Sunpatch Acres as an Astrocade multi-file game (`node scripts/build-astrocade.mjs games/<slug>` for any game) |
 
-## Architecture
+## Layout
 
-- **Commit-first / event-sourced** — the authoritative engine appends timestamped events to an `EventStore`; UI is a pure projection (`src/shared/ecs/projector.ts`). Zero server-side cooldown/mana timers.
-- **Optimistic prediction** — the client renders immediately and reconciles against server events (`src/client/netcode/predictionEngine.ts`).
-- **Protobuf wire format** — commands/events schema in `src/shared/protocol/schema.ts`, encoded in `protobufCodec.ts`; state snapshots use the ECS binary serializer (`src/shared/ecs/binarySerializer.ts`).
-- **Multiplayer** — local tabs sync over `BroadcastChannel`; remote players via PeerJS WebRTC P2P plus a WebSocket presence/relay at `/realtime` (`src/server/onlineRelay.ts`).
-- **Rendering** — three.js with procedural low-poly models (`src/client/three/`); the template's 2D canvas renderer was replaced.
-
-## How the farm uses the template
-
-- **Realm:** `PredictionEngine` creates `MultiTabNetwork`, which joins `GAME_CONFIG.netcode.defaultRoom` (`sunpatch-acres-v1`) — every player is in the same farm automatically; the leader's `StatelessServerEngine` is the authority.
-- **Domain** (`src/shared/domain`): the farm map (trees, rocks, weeds and branches are resource nodes that regrow; farmhouse, shipping bin, stall, well and workbench are workstations), crops, items with energy effects, recipes, and the realm calendar (`farming.ts`).
-- **Protocol** (`schema.ts`): `till` / `water` / `plant` / `harvest` / `ship` / `buy` commands and their `*_committed` events — no new wire fields.
-- **Engine** (`statelessEngine.ts`): validates farm commands against the projection and commits them as timed events (`startedAt` + `durationMs`), like `gather_committed`.
-- **Projector** (`projector.ts`): folds farm plots, the farmer's swing (`activeAction`, visible to everyone like `activeGather`), item effects and shipping payouts at dawn — pure functions of events and `now`.
-- **Prediction** (`predictionEngine.ts`): optimistic farm swings, event→command confirmation, and other farmers' committed actions replayed on every client.
-- **Client** (`src/client/three`): the three.js renderer, UI and input, driven like the old `GameView`: `sendCommand`, `updateSimulation`, `server.getCurrentState(now)`, and `onEventReceived` for every farmer's actions.
-
-`npm run build:astrocade` packages it as an Astrocade multi-file game (see `astrocade/README.md`).
+```
+AGENTS.md, CLAUDE.md     the rules for anyone (or any agent) working here
+docs/MULTIPLAYER.md      guidelines: how a game uses the engine, the life of an action, anti-patterns, platforms
+docs/PROTOCOL.md         the wire protocol: envelopes, leadership, sync, protobuf fields, time
+packages/engine/         micro-mmo-engine (API: packages/engine/README.md)
+games/<slug>/            game.config.ts, game.ts (defineGame), domain/, rules/, client/, tests
+scripts/                 new-game, realm-check, build-astrocade, the per-game Vite config
+tests/                   architecture guards
+```
 
 ## Multiplayer caveats
 
-This is a prototype relay: the WebSocket server relays messages, while the browser elected as realm leader validates commands and publishes events. No accounts, no anti-cheat. Put a real authoritative server in front of it before shipping anything competitive.
+The realm's authority runs in the leader's browser (the PeerJS host, or the earliest member), and
+there are no accounts or anti-cheat. That fits cooperative games; put a real server-side authority in
+front of anything competitive. The realm lives as long as someone is in it.
 
 ## License
 
