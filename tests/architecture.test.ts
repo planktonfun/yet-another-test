@@ -16,24 +16,25 @@ import path from 'node:path';
 const ROOT = path.resolve(import.meta.dirname, '..');
 const RULES = 'See AGENTS.md: games use the engine for all networking and never patch it.';
 
-/** Folders holding game and engine code. */
-const SCAN_DIRS = ['src', 'astrocade'];
+/** Folders holding engine and game code. */
+const SCAN_DIRS = ['packages', 'games'];
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'vendor', '.git']);
 const CODE = /\.(ts|tsx|js|jsx|mjs|cjs|html)$/;
 
 /** The engine's transport: the only files allowed to open connections or use the microphone. */
+const NETWORK = 'packages/engine/src/client/netcode/multiTabNetwork.ts';
 const TRANSPORT_FILES = new Set([
-  'src/client/netcode/multiTabNetwork.ts',
-  'src/client/audio/proximityVoice.ts',
-  'src/server/onlineRelay.ts',
-  'src/server/onlineRelay.test.ts',
+  NETWORK,
+  'packages/engine/src/client/audio/proximityVoice.ts',
+  'packages/engine/src/server/onlineRelay.ts',
+  'packages/engine/test/onlineRelay.test.ts',
 ]);
 /** The network itself: the only file allowed to assign its own message-handling members. */
-const NETWORK_FILES = new Set(['src/client/netcode/multiTabNetwork.ts']);
+const NETWORK_FILES = new Set([NETWORK]);
 
 const TRANSPORT_PATTERNS: Array<{ what: string; re: RegExp }> = [
   { what: 'a PeerJS import', re: /\bfrom\s*['"]peerjs['"]|\bimport\(\s*['"]peerjs['"]\s*\)|\brequire\(\s*['"]peerjs['"]\s*\)/ },
-  { what: '`new Peer(`', re: /\bnew\s+Peer\s*\(/ },
+  { what: '`new Peer(`', re: /\bnew\s+(?:[\w$]+\.)?Peer\s*\(/ },
   { what: '`new BroadcastChannel(`', re: /\bnew\s+BroadcastChannel\s*\(/ },
   { what: 'RTCPeerConnection', re: /\bRTCPeerConnection\b/ },
   { what: '`new WebSocket(`', re: /\bnew\s+WebSocket\s*\(/ },
@@ -75,7 +76,7 @@ test('the guard scans the code and recognises the transport (sanity check)', () 
   assert.ok(files.length > 20, `expected to scan the code, found ${files.length} files`);
   for (const f of TRANSPORT_FILES) assert.ok(files.includes(f), `${f} should exist and be scanned`);
   // the patterns must match the real transport, or the guard below proves nothing
-  const own = findings('src/client/netcode/multiTabNetwork.ts', TRANSPORT_PATTERNS).join('\n');
+  const own = findings(NETWORK, TRANSPORT_PATTERNS).join('\n');
   assert.match(own, /PeerJS import/);
   assert.match(own, /new Peer\(/);
   assert.match(own, /new BroadcastChannel\(/);

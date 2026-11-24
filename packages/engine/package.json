@@ -1,0 +1,23 @@
+{
+  "name": "micro-mmo-engine",
+  "version": "1.0.0",
+  "description": "Multiplayer engine for browser games: one shared realm per game, commit-first event sourcing, client prediction with rollback, Protocol Buffers wire format, PeerJS mesh + BroadcastChannel transport, proximity voice.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/server.ts",
+    "./client": "./src/client.ts",
+    "./voice": "./src/voice.ts",
+    "./relay": "./src/relay.ts"
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "dependencies": {
+    "peerjs": "^1.5.5",
+    "protobufjs": "^8.8.1",
+    "ws": "^8.22.2"
+  }
+}

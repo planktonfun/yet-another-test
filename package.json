@@ -1,7 +1,7 @@
 {
-  "name": "sunpatch-acres",
+  "name": "micro-mmo",
   "version": "1.0.0",
-  "description": "Plug-and-play retro pixel MMORPG template: commit-first event sourcing, optimistic prediction, Protobuf netcode, ECS binary sync.",
+  "description": "A multiplayer engine for browser games (packages/engine) and the games built on it (games/*): one shared realm per game, commit-first event sourcing, client prediction, Protocol Buffers netcode.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -9,16 +9,17 @@
     "node": ">=18"
   },
   "scripts": {
-    "setup": "node scripts/setup.mjs",
-    "dev": "vite --port=3000 --host=0.0.0.0",
-    "build": "vite build",
-    "start": "tsx server.ts",
-    "preview": "vite preview --port=3000 --host=0.0.0.0",
-    "clean": "rm -rf dist server.js",
+    "dev": "npm run dev:sunpatch",
+    "dev:sunpatch": "vite games/sunpatch-acres --port=3000 --host=0.0.0.0",
+    "build": "npm run build:sunpatch",
+    "build:sunpatch": "vite build games/sunpatch-acres",
+    "build:astrocade": "node scripts/build-astrocade.mjs games/sunpatch-acres",
+    "start": "tsx server.ts sunpatch-acres",
+    "clean": "rm -rf dist build",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/shared/domain/map.test.ts src/shared/voice.test.ts src/server/onlineRelay.test.ts src/games/sunpatch/farm.test.ts src/games/aetheria/aetheria.test.ts src/games/aetheria/domain/map.test.ts tests/architecture.test.ts",
-    "build:astrocade": "node scripts/build-astrocade.mjs"
+    "test": "node --experimental-strip-types --test \"packages/**/*.test.ts\" \"games/**/*.test.ts\" \"tests/**/*.test.ts\"",
+    "setup": "node scripts/setup.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -46,5 +47,8 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
-  }
+  },
+  "workspaces": [
+    "packages/*"
+  ]
 }
